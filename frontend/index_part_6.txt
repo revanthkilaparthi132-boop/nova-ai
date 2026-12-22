@@ -1,0 +1,784 @@
+    } else if (parsed.intent === 'open_settings') {
+      window.open('settings.html', '_blank', 'noopener');
+      toast('Opened Settings in a separate tab.');
+    } else if (parsed.intent === 'navigate') {
+      navigate(parsed.view);
+    } else if (parsed.intent === 'share_ai') {
+      if (parsed.targetAI) {
+        const prompt = SH.generatePrompt(state.activeTemplate, S.getLatestResult());
+        SH.openInAI(parsed.targetAI, prompt);
+      } else {
+        navigate('share');
+      }
+    } else if (parsed.intent === 'read_latest') {
+      const latest = S.getLatestResult();
+      finalReply = latest
+        ? `Latest check: ${latest.title}. ${latest.label}. ${latest.explanation}`
+        : 'No health check result found yet. Try running a diabetes or blood pressure command first.';
+    } else if (parsed.intent === 'clear') {
+      if (parsed.target === 'log') {
+        S.saveVoiceLog([]);
+        renderVoiceLog();
+      } else {
+        state.dSymptoms.clear(); state.hSymptoms.clear(); state.tSymptoms.clear();
+        buildSymptomChips('dSymptomsGrid', M.DIABETES_SYMPTOMS, state.dSymptoms);
+        buildSymptomChips('hSymptomsGrid', M.HEART_SYMPTOMS, state.hSymptoms);
+        buildSymptomChips('triageSymptomsGrid', M.TRIAGE_SYMPTOMS, state.tSymptoms);
+      }
+    } else if (parsed.intent === 'run_diabetes') {
+      const ex = parsed.extracted || {};
+      if (ex.age !== undefined) $('dAge').value = ex.age;
+      if (ex.sugar !== undefined) $('dSugar').value = S.getSettings().sugarUnit === 'mmol/L' && ex.sugar > 35 ? M.mgdlToMmol(ex.sugar) : ex.sugar;
+      if (ex.systolic !== undefined) $('dSys').value = ex.systolic;
+      if (ex.diastolic !== undefined) $('dDia').value = ex.diastolic;
+      if (ex.bmi !== undefined) $('dBmi').value = ex.bmi;
+      if (ex.familyHistory) $('dFamily').checked = true;
+      if (ex.symptoms) {
+        ex.symptoms.forEach((s) => state.dSymptoms.add(s));
+        buildSymptomChips('dSymptomsGrid', M.DIABETES_SYMPTOMS, state.dSymptoms);
+      }
+      const res = runDiabetes(true);
+      if (res) {
+        finalReply = `${res.label} (${res.pct}%). ${res.explanation}`;
+      } else {
+        finalReply = 'Some spoken numbers looked out of safe range. I opened the Diabetes Check form so you can verify them.';
+        navigate('check-diabetes');
+      }
+    } else if (parsed.intent === 'run_heart') {
+      const ex = parsed.extracted || {};
+      if (ex.age !== undefined) $('hAge').value = ex.age;
+      if (ex.cholesterol !== undefined) $('hChol').value = ex.cholesterol;
+      if (ex.systolic !== undefined) $('hSys').value = ex.systolic;
+      if (ex.diastolic !== undefined) $('hDia').value = ex.diastolic;
+      if (ex.heartRate !== undefined) $('hHr').value = ex.heartRate;
+      if (ex.smoker) $('hSmoker').checked = true;
+      if (ex.symptoms) {
+        ex.symptoms.forEach((s) => state.hSymptoms.add(s));
+        buildSymptomChips('hSymptomsGrid', M.HEART_SYMPTOMS, state.hSymptoms);
+      }
+      const res = runHeart(true);
+      if (res) finalReply = `${res.label} (${res.pct}%). ${res.explanation}`;
+    } else if (parsed.intent === 'run_bp') {
+      const ex = parsed.extracted || {};
+      if (ex.systolic !== undefined) $('bSys').value = ex.systolic;
+      if (ex.diastolic !== undefined) $('bDia').value = ex.diastolic;
+      const res = runBP(true);
+      if (res) finalReply = `${res.label}. ${res.explanation}`;
+    } else if (parsed.intent === 'add_symptoms') {
+      const ex = parsed.extracted || {};
+      (ex.symptoms || []).forEach((s) => {
+        state.dSymptoms.add(s);
+        state.tSymptoms.add(s);
+      });
+      buildSymptomChips('dSymptomsGrid', M.DIABETES_SYMPTOMS, state.dSymptoms);
+      buildSymptomChips('triageSymptomsGrid', M.TRIAGE_SYMPTOMS, state.tSymptoms);
+      const res = runTriage(true);
+      finalReply = `Added ${(ex.symptomLabels || []).join(', ')}. ${res.label}. ${res.advice}`;
+    }
+
+    $('voiceLiveReply').textContent = finalReply;
+    $('voiceStatusLabel').textContent = 'Command processed';
+    addVoiceLog(text, parsed.intent, finalReply);
+
+    V.speak(finalReply, {
+      onStart: () => $('voiceHero').classList.add('speaking'),
+      onEnd: () => $('voiceHero').classList.remove('speaking'),
+      onError: () => $('voiceHero').classList.remove('speaking')
+    });
+  }
+
+  function toggleVoiceMic() {
+    const hero = $('voiceHero');
+    if (state.listening) {
+      V.stopListening();
+      state.listening = false;
+      hero.classList.remove('listening');
+      $('voiceStatusLabel').textContent = 'Stopped listening';
+      return;
+    }
+    const rec = V.startListening({
+      onStart: () => {
+        state.listening = true;
+        hero.classList.add('listening');
+        $('voiceStatusLabel').textContent = 'Listening... speak your command now';
+      },
+      onInterim: (txt) => {
+        $('voiceLiveReply').textContent = `“${txt}”`;
+      },
+      onResult: (txt) => {
+        $('voiceCmdInput').value = txt;
+        handleVoiceCommand(txt);
+      },
+      onError: (msg) => {
+        state.listening = false;
+        hero.classList.remove('listening');
+        $('voiceStatusLabel').textContent = 'Voice input fallback ready';
+        $('voiceLiveReply').textContent = msg;
+        toast(msg);
+      },
+      onEnd: () => {
+        state.listening = false;
+        hero.classList.remove('listening');
+      }
+    });
+    if (!rec) {
+      $('voiceCmdInput').focus();
+    }
+  }
+
+  // ========== SHARE WITH AI HUB ==========
+  function buildShareUI() {
+    const tabs = $('shareTemplateTabs');
+    tabs.innerHTML = '';
+    SH.TEMPLATES.forEach((t) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip' + (state.activeTemplate === t.id ? ' selected' : '');
+      btn.textContent = t.label;
+      btn.title = t.desc;
+      btn.addEventListener('click', () => {
+        state.activeTemplate = t.id;
+        tabs.querySelectorAll('.chip').forEach((c) => c.classList.remove('selected'));
+        btn.classList.add('selected');
+        refreshSharePreview();
+      });
+      tabs.appendChild(btn);
+    });
+
+    const fWrap = $('shareFollowupChips');
+    fWrap.innerHTML = '';
+    SH.FOLLOWUP_CHIPS.forEach((q) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip';
+      btn.textContent = `+ ${q}`;
+      btn.addEventListener('click', () => {
+        if (state.selectedFollowups.has(q)) state.selectedFollowups.delete(q);
+        else state.selectedFollowups.add(q);
+        btn.classList.toggle('selected', state.selectedFollowups.has(q));
+        refreshSharePreview();
+      });
+      fWrap.appendChild(btn);
+    });
+  }
+
+  function refreshSharePreview() {
+    const st = S.getSettings();
+    const latest = S.getLatestResult();
+    const redact = $('shareRedactChk').checked;
+    const includeDisclaimer = $('shareDisclaimerChk').checked;
+    const includeHistory = $('shareHistoryChk').checked;
+    const includeModelMeta = $('shareModelMetaChk').checked;
+
+    const text = SH.generatePrompt(state.activeTemplate, latest, {
+      redact,
+      includeDisclaimer,
+      includeHistory,
+      includeModelMeta,
+      followups: Array.from(state.selectedFollowups)
+    });
+    $('sharePreviewBox').value = text;
+    $('shareTokenMeta').textContent = `${text.length} chars · ~${SH.estimateTokens(text)} tokens`;
+
+    const card = $('shareSummaryCard');
+    card.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+        <strong style="font-size:13px;">Shareable Summary Card</strong>
+        <span class="intent-tag">${redact ? 'PRIVACY REDACTED' : 'DISPLAY NAME INCLUDED'}</span>
+      </div>
+      <div style="font-size:12.5px;color:var(--text-secondary);">
+        ${latest ? `<strong>${escHtml(latest.title)}</strong> — <span class="risk-badge ${latest.level}" style="padding:1px 8px;font-size:10.5px;">${escHtml(latest.label)} (${latest.pct}%)</span><br/><span style="display:inline-block;margin-top:6px;">${escHtml(latest.explanation)}</span>` : 'No check run yet. Run any health check or voice command to fill live clinical data into this share card.'}
+      </div>
+      <div style="font-size:11px;color:var(--text-muted);margin-top:8px;">Default AI: ${escHtml(st.defaultAI.toUpperCase())} · Not a medical diagnosis</div>
+    `;
+  }
+
+  // ========== MODEL METRICS & CONFUSION MATRIX ==========
+  function renderMetrics() {
+    const profile = M.BENCHMARK_PROFILES[state.activeDataset];
+    const t = Number($('thresholdSlider').value);
+    const m = profile.evaluateAt(t);
+
+    $('metricsDatasetTitle').textContent = profile.name;
+    $('metricsDatasetSource').textContent = profile.source;
+    $('dsDiabetesBtn').classList.toggle('btn-primary', state.activeDataset === 'diabetes');
+    $('dsDiabetesBtn').classList.toggle('btn-secondary', state.activeDataset !== 'diabetes');
+    $('dsHeartBtn').classList.toggle('btn-primary', state.activeDataset === 'heart');
+    $('dsHeartBtn').classList.toggle('btn-secondary', state.activeDataset !== 'heart');
+
+    const modeTag = t <= 0.42 ? 'High Recall Safety' : t >= 0.58 ? 'High Precision' : 'Balanced';
+    $('thresholdValLabel').textContent = `${t.toFixed(2)} (${modeTag})`;
+
+    const fmt = (v) => `${(v * 100).toFixed(1)}%`;
+    $('metricsKpiGrid').innerHTML = `
+      <div class="kpi-box highlight"><div class="kpi-label">Recall (Priority)</div><div class="kpi-value tabular">${fmt(m.recall)}</div><div class="kpi-note">Sick cases caught</div></div>
+      <div class="kpi-box"><div class="kpi-label">Precision</div><div class="kpi-value tabular">${fmt(m.precision)}</div><div class="kpi-note">Flagged &amp; truly high-risk</div></div>
+      <div class="kpi-box"><div class="kpi-label">F1 Score</div><div class="kpi-value tabular">${fmt(m.f1)}</div><div class="kpi-note">Precision/Recall balance</div></div>
+      <div class="kpi-box"><div class="kpi-label">Specificity</div><div class="kpi-value tabular">${fmt(m.specificity)}</div><div class="kpi-note">Healthy correctly cleared</div></div>
+      <div class="kpi-box"><div class="kpi-label">ROC-AUC</div><div class="kpi-value tabular">${m.rocAuc.toFixed(2)}</div><div class="kpi-note">Illustrative curve</div></div>
+      <div class="kpi-box"><div class="kpi-label">Accuracy</div><div class="kpi-value tabular">${fmt(m.accuracy)}</div><div class="kpi-note">Never used alone</div></div>
+    `;
+
+    $('confusionMatrix').innerHTML = `
+      <div class="cm-hdr"></div>
+      <div class="cm-hdr">Predicted Risk</div>
+      <div class="cm-hdr">Predicted Low</div>
+      <div class="cm-hdr">Actual High-Risk</div>
+      <div class="cm-cell tp"><div class="cm-num">${m.tp}</div><div class="cm-tag">True Positive (Caught)</div></div>
+      <div class="cm-cell fn"><div class="cm-num">${m.fn}</div><div class="cm-tag">False Negative (Missed!)</div></div>
+      <div class="cm-hdr">Actual Low-Risk</div>
+      <div class="cm-cell fp"><div class="cm-num">${m.fp}</div><div class="cm-tag">False Positive (Extra check)</div></div>
+      <div class="cm-cell tn"><div class="cm-num">${m.tn}</div><div class="cm-tag">True Negative (Safe)</div></div>
+    `;
+
+    $('metricsThresholdNote').innerHTML = `<strong>Why this matters:</strong> At threshold <span class="mono">${t.toFixed(2)}</span>, ${m.fn} high-risk sample(s) would be missed versus ${m.fp} false alarms. Lowering the threshold catches more truly sick people (higher Recall), which is safer for health screening. <em>${escHtml(profile.note)}</em>`;
+  }
+
+  // ========== HISTORY & SVG TREND SPARKLINE ==========
+  function renderHistory() {
+    const filter = $('historyFilterType').value;
+    const all = S.getHistory();
+    const list = filter === 'all' ? all : all.filter((i) => i.type === filter);
+
+    const spark = $('historySparkline');
+    const pts = list.slice(0, 14).reverse().map((i) => i.pct ?? 0);
+    if (pts.length >= 2) {
+      const w = 640, h = 110, pad = 16;
+      const step = (w - pad * 2) / (pts.length - 1);
+      const coords = pts.map((v, idx) => `${(pad + idx * step).toFixed(1)},${(h - pad - (v / 100) * (h - pad * 2)).toFixed(1)}`);
+      const circles = pts.map((v, idx) => {
+        const cx = (pad + idx * step).toFixed(1);
+        const cy = (h - pad - (v / 100) * (h - pad * 2)).toFixed(1);
+        return `<circle cx="${cx}" cy="${cy}" r="4" fill="var(--accent)"/>`;
+      }).join('');
+      spark.innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:680px;height:auto;display:block;">
+        <line x1="${pad}" y1="${h - pad}" x2="${w - pad}" y2="${h - pad}" stroke="var(--border-subtle)" stroke-width="1"/>
+        <line x1="${pad}" y1="${h / 2}" x2="${w - pad}" y2="${h / 2}" stroke="var(--border-subtle)" stroke-dasharray="4 4" stroke-width="1"/>
+        <polyline fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="${coords.join(' ')}"/>
+        ${circles}
+      </svg>`;
+    } else {
+      spark.innerHTML = '<p class="surface-desc" style="padding:12px 0;">Save at least 2 checks to plot your trend line.</p>';
+    }
+
+    const wrap = $('historyListWrap');
+    if (!list.length) {
+      wrap.innerHTML = '<p class="surface-desc">No saved checks match this filter yet. Run any health check or voice command to store entries locally.</p>';
+      return;
+    }
+
+    wrap.innerHTML = list.map((item) => `
+      <div class="history-row">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+            <strong>${escHtml(item.title)}</strong>
+            <span class="risk-badge ${item.level}" style="font-size:10.5px;padding:2px 8px;">${escHtml(item.label)} · ${item.pct}%</span>
+            <span class="mono" style="font-size:11px;color:var(--text-muted);">${new Date(item.timestamp).toLocaleString()}</span>
+          </div>
+          <p class="surface-desc">${escHtml(item.explanation)}</p>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-secondary btn-sm" data-hist-share="${item.id}" type="button">Share AI</button>
+          <button class="btn btn-ghost btn-sm" data-hist-del="${item.id}" type="button">Delete</button>
+        </div>
+      </div>
+    `).join('');
+
+    wrap.querySelectorAll('[data-hist-share]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const entry = all.find((x) => x.id === b.dataset.histShare);
+        if (entry) localStorage.setItem(S.KEYS.latest, JSON.stringify(entry));
+        updateRailBadges();
+        navigate('share');
+      });
+    });
+    wrap.querySelectorAll('[data-hist-del]').forEach((b) => {
+      b.addEventListener('click', () => {
+        S.deleteHistoryEntry(b.dataset.histDel);
+        updateRailBadges();
+        renderHistory();
+        toast('Entry removed.');
+      });
+    });
+  }
+
+  // ========== ACCOUNT (OPTIONAL — GUEST FIRST) ==========
+  function prefillFromUser(user) {
+    if (!user || !user.profile) return;
+    if (user.profile.age) {
+      $('dAge').value = user.profile.age;
+      $('hAge').value = user.profile.age;
+    }
+    if (user.profile.heightCm) $('mHeight').value = user.profile.heightCm;
+    if (user.profile.weightKg) $('mWeight').value = user.profile.weightKg;
+    if (user.profile.heightCm && user.profile.weightKg) {
+      const hm = user.profile.heightCm / 100;
+      $('dBmi').value = (user.profile.weightKg / (hm * hm)).toFixed(1);
+    }
+    $('dFamily').checked = Boolean(user.profile.familyHistory);
+  }
+
+  function renderAccountUI() {
+    const user = S.getCurrentUser();
+    const avatar = $('railAvatar');
+    if (user) {
+      const init = user.name.charAt(0).toUpperCase();
+      avatar.textContent = init;
+      avatar.classList.add('signed-in');
+      $('railAccountName').textContent = user.name;
+      $('railAccountSub').textContent = 'Signed in (local)';
+
+      $('authLoggedOutCard').hidden = true;
+      $('authProfileCard').hidden = false;
+      $('profileAvatar').textContent = init;
+      $('profileNameHeading').textContent = user.name;
+      $('profileEmailText').textContent = `${user.email} · Local account only`;
+      $('profName').value = user.name;
+      $('profAge').value = user.profile?.age ?? '';
+      $('profHeight').value = user.profile?.heightCm ?? '';
+      $('profWeight').value = user.profile?.weightKg ?? '';
+      $('profFamily').checked = Boolean(user.profile?.familyHistory);
+    } else {
+      avatar.textContent = 'G';
+      avatar.classList.remove('signed-in');
+      $('railAccountName').textContent = 'Guest Mode';
+      $('railAccountSub').textContent = 'Optional login / signup';
+
+      $('authLoggedOutCard').hidden = false;
+      $('authProfileCard').hidden = true;
+    }
+  }
+
+  // ========== INIT & EVENTS ==========
+  document.addEventListener('DOMContentLoaded', () => {
+    S.ensureDemoUser();
+    syncThemeUI();
+    renderAccountUI();
+    prefillFromUser(S.getCurrentUser());
+
+    // Build symptom chips
+    buildSymptomChips('dSymptomsGrid', M.DIABETES_SYMPTOMS, state.dSymptoms);
+    buildSymptomChips('hSymptomsGrid', M.HEART_SYMPTOMS, state.hSymptoms);
+    buildSymptomChips('triageSymptomsGrid', M.TRIAGE_SYMPTOMS, state.tSymptoms);
+
+    // Seed initial result panels
+    renderResultCard('result-diabetes', S.getLatestByType('diabetes'), 'Diabetes Risk Result', 'Enter your numbers or click "Load High-Risk Demo" to preview plain-English explanations.');
+    renderResultCard('result-heart', S.getLatestByType('heart'), 'Heart Risk Result', 'Enter blood pressure, cholesterol, heart rate, and any symptoms to assess cardiovascular risk.');
+    renderResultCard('result-bp', S.getLatestByType('bp'), 'Blood Pressure Result', 'Enter systolic and diastolic numbers to check your stage.');
+    renderResultCard('result-bmi', S.getLatestByType('bmi'), 'BMI & Metabolic Result', 'Enter height and weight to view healthy weight guidance.');
+    renderResultCard('result-triage', S.getLatestByType('triage'), 'Triage Result', 'Select symptoms and severity to estimate urgency.');
+
+    renderVoiceLog();
+    buildShareUI();
+    updateRailBadges();
+
+    // Voice capability label
+    $('voiceSupportBadge').textContent = V.isRecognitionSupported()
+      ? 'Live mic ready (Web Speech API)'
+      : 'Type / chip simulation mode';
+
+    // Nav links
+    document.querySelectorAll('[data-view]').forEach((btn) => {
+      btn.addEventListener('click', () => navigate(btn.getAttribute('data-view')));
+    });
+
+    // Mobile drawers
+    $('openMenuBtn').addEventListener('click', () => {
+      $('railSecondary').classList.remove('open');
+      $('railPrimary').classList.toggle('open');
+      $('drawerBackdrop').classList.toggle('open', $('railPrimary').classList.contains('open'));
+    });
+    $('openHealthBtn').addEventListener('click', () => {
+      $('railPrimary').classList.remove('open');
+      $('railSecondary').classList.toggle('open');
+      $('drawerBackdrop').classList.toggle('open', $('railSecondary').classList.contains('open'));
+    });
+    $('drawerBackdrop').addEventListener('click', closeDrawers);
+
+    // Theme toggles
+    document.querySelectorAll('[data-set-theme]').forEach((b) => {
+      b.addEventListener('click', () => setTheme(b.dataset.setTheme));
+    });
+    $('topbarThemeToggle').addEventListener('click', () => {
+      const cur = S.resolveTheme(S.getSettings().theme);
+      setTheme(cur === 'dark' ? 'light' : 'dark');
+    });
+
+    // Voice events
+    $('voiceOrbBtn').addEventListener('click', toggleVoiceMic);
+    $('voiceCmdForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const val = $('voiceCmdInput').value.trim();
+      if (!val) return;
+      handleVoiceCommand(val);
+      $('voiceCmdInput').value = '';
+    });
+    document.querySelectorAll('[data-cmd]').forEach((chip) => {
+      chip.addEventListener('click', () => handleVoiceCommand(chip.dataset.cmd));
+    });
+    $('voiceAutoSpeakToggle').addEventListener('change', (e) => {
+      S.saveSettings({ autoSpeak: e.target.checked });
+    });
+    $('voiceStopSpeakBtn').addEventListener('click', () => V.stopSpeaking());
+    $('clearVoiceLogBtn').addEventListener('click', () => {
+      S.saveVoiceLog([]);
+      renderVoiceLog();
+      toast('Voice command log cleared.');
+    });
+    $('quickOpenDiabetesBtn').addEventListener('click', () => navigate('check-diabetes'));
+    $('openShareHubBtn').addEventListener('click', () => navigate('share'));
+    $('readLatestBtn').addEventListener('click', () => {
+      const latest = S.getLatestResult();
+      const txt = latest ? `${latest.title}. ${latest.label}. ${latest.explanation}` : 'No health check run yet.';
+      const ok = V.speak(txt, { force: true });
+      toast(ok ? 'Reading latest result...' : 'Speech synthesis unavailable.');
+    });
+
+    // Quick AI Share strip on Voice page
+    document.querySelectorAll('[data-quick-ai]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const prompt = SH.generatePrompt(state.activeTemplate, S.getLatestResult());
+        const name = SH.openInAI(b.dataset.quickAi, prompt);
+        toast(`Copied prompt & opened ${name}.`);
+      });
+    });
+    $('quickCopyPromptBtn').addEventListener('click', async () => {
+      const prompt = SH.generatePrompt(state.activeTemplate, S.getLatestResult());
+      await SH.copyText(prompt);
+      toast('AI prompt copied to clipboard.');
+    });
+    $('quickDownloadJsonBtn').addEventListener('click', () => {
+      const json = SH.generatePrompt('json', S.getLatestResult());
+      SH.downloadFile('nova-report.json', json, 'application/json');
+      toast('Downloaded structured JSON report.');
+    });
+
+    // Health Check Forms
+    $('diabetesForm').addEventListener('submit', (e) => { e.preventDefault(); runDiabetes(true); });
+    $('dSampleHighBtn').addEventListener('click', () => {
+      $('dAge').value = 56;
+      $('dSugar').value = S.getSettings().sugarUnit === 'mmol/L' ? 11.4 : 206;
+      $('dContext').value = 'fasting';
+      $('dBmi').value = 31.2;
+      $('dSys').value = 148;
+      $('dDia').value = 94;
+      $('dFamily').checked = true;
+      $('dActive').checked = false;
+      state.dSymptoms = new Set(['thirst', 'fatigue', 'blurred']);
+      buildSymptomChips('dSymptomsGrid', M.DIABETES_SYMPTOMS, state.dSymptoms);
+      runDiabetes(true);
+      toast('Loaded high-risk sample case.');
+    });
+    $('dResetBtn').addEventListener('click', () => {
+      $('diabetesForm').reset();
+      state.dSymptoms.clear();
+      buildSymptomChips('dSymptomsGrid', M.DIABETES_SYMPTOMS, state.dSymptoms);
+      clearErrors(['dAge', 'dSugar', 'dBmi', 'dSys', 'dDia']);
+    });
+
+    $('heartForm').addEventListener('submit', (e) => { e.preventDefault(); runHeart(true); });
+    $('hSampleHighBtn').addEventListener('click', () => {
+      $('hAge').value = 61; $('hChol').value = 258; $('hSys').value = 152; $('hDia').value = 96; $('hHr').value = 98;
+      $('hSmoker').checked = true; $('hHighSugar').checked = true;
+      state.hSymptoms = new Set(['chest_tight', 'short_breath']);
+      buildSymptomChips('hSymptomsGrid', M.HEART_SYMPTOMS, state.hSymptoms);
+      runHeart(true);
+    });
+
+    $('bpForm').addEventListener('submit', (e) => { e.preventDefault(); runBP(true); });
+    $('bmiForm').addEventListener('submit', (e) => { e.preventDefault(); runBMI(true); });
+    $('useBmiInDiabetesBtn').addEventListener('click', () => {
+      const r = runBMI(false);
+      if (r) {
+        $('dBmi').value = r.bmi;
+        navigate('check-diabetes');
+        toast(`Applied BMI ${r.bmi} to Diabetes Check.`);
+      }
+    });
+
+    $('tSeverity').addEventListener('input', (e) => { $('tSevVal').textContent = `${e.target.value} / 10`; });
+    $('triageForm').addEventListener('submit', (e) => { e.preventDefault(); runTriage(true); });
+
+    // Share Hub controls
+    ['shareRedactChk', 'shareDisclaimerChk', 'shareHistoryChk', 'shareModelMetaChk'].forEach((id) => {
+      $(id).addEventListener('change', refreshSharePreview);
+    });
+    $('sharePreviewBox').addEventListener('input', (e) => {
+      const txt = e.target.value;
+      $('shareTokenMeta').textContent = `${txt.length} chars · ~${SH.estimateTokens(txt)} tokens`;
+    });
+    document.querySelectorAll('[data-share-ai]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const name = SH.openInAI(b.dataset.shareAi, $('sharePreviewBox').value);
+        toast(`Copied full prompt & opened ${name}.`);
+      });
+    });
+    $('shareCopyBtn').addEventListener('click', async () => {
+      await SH.copyText($('sharePreviewBox').value);
+      toast('Prompt copied to clipboard.');
+    });
+    $('shareNativeBtn').addEventListener('click', async () => {
+      try {
+        const ok = await SH.nativeShare('Nova Health Summary', $('sharePreviewBox').value);
+        if (!ok) {
+          await SH.copyText($('sharePreviewBox').value);
+          toast('Native share not supported — copied to clipboard instead.');
+        }
+      } catch {}
+    });
+    $('shareDlMdBtn').addEventListener('click', () => {
+      SH.downloadFile('nova-summary.md', $('sharePreviewBox').value, 'text/markdown');
+      toast('Downloaded Markdown report.');
+    });
+    $('shareDlJsonBtn').addEventListener('click', () => {
+      const json = SH.generatePrompt('json', S.getLatestResult(), {
+        redact: $('shareRedactChk').checked,
+        includeDisclaimer: $('shareDisclaimerChk').checked,
+        includeHistory: $('shareHistoryChk').checked,
+        includeModelMeta: $('shareModelMetaChk').checked,
+        followups: Array.from(state.selectedFollowups)
+      });
+      SH.downloadFile('nova-report.json', json, 'application/json');
+      toast('Downloaded JSON bundle.');
+    });
+    $('shareDlTxtBtn').addEventListener('click', () => {
+      SH.downloadFile('nova-summary.txt', $('sharePreviewBox').value, 'text/plain');
+      toast('Downloaded TXT summary.');
+    });
+    $('shareDlCsvBtn').addEventListener('click', () => {
+      SH.downloadFile('nova-history.csv', SH.exportHistoryCSV(S.getHistory()), 'text/csv');
+      toast('Downloaded check history CSV.');
+    });
+    $('sharePrintBtn').addEventListener('click', () => window.print());
+
+    // Model Metrics
+    $('dsDiabetesBtn').addEventListener('click', () => { state.activeDataset = 'diabetes'; renderMetrics(); });
+    $('dsHeartBtn').addEventListener('click', () => { state.activeDataset = 'heart'; renderMetrics(); });
+    $('thresholdSlider').addEventListener('input', renderMetrics);
+
+    // History
+    $('historyFilterType').addEventListener('change', renderHistory);
+    $('historyExportCsvBtn').addEventListener('click', () => {
+      SH.downloadFile('nova-history.csv', SH.exportHistoryCSV(S.getHistory()), 'text/csv');
+      toast('Exported CSV history.');
+    });
+    $('historyClearBtn').addEventListener('click', () => {
+      if (!confirm('Clear all saved local check history?')) return;
+      S.clearHistory();
+      updateRailBadges();
+      renderHistory();
+      toast('History cleared.');
+    });
+
+    // Account Tabs & Forms
+    $('tabLoginBtn').addEventListener('click', () => {
+      $('tabLoginBtn').classList.add('active');
+      $('tabLoginBtn').setAttribute('aria-selected', 'true');
+      $('tabSignupBtn').classList.remove('active');
+      $('tabSignupBtn').setAttribute('aria-selected', 'false');
+      $('loginForm').hidden = false;
+      $('signupForm').hidden = true;
+      $('loginError').textContent = '';
+    });
+    $('tabSignupBtn').addEventListener('click', () => {
+      $('tabSignupBtn').classList.add('active');
+      $('tabSignupBtn').setAttribute('aria-selected', 'true');
+      $('tabLoginBtn').classList.remove('active');
+      $('tabLoginBtn').setAttribute('aria-selected', 'false');
+      $('signupForm').hidden = false;
+      $('loginForm').hidden = true;
+      $('signupError').textContent = '';
+    });
+
+    $('signupPassword').addEventListener('input', (e) => {
+      const p = e.target.value;
+      let score = 0;
+      if (p.length >= 6) score += 30;
+      if (p.length >= 10) score += 20;
+      if (/[A-Z]/.test(p) && /[0-9]/.test(p)) score += 25;
+      if (/[^A-Za-z0-9]/.test(p)) score += 25;
+      const fill = $('pwStrengthFill');
+      fill.style.width = `${score}%`;
+      fill.style.background = score >= 75 ? 'var(--risk-low)' : score >= 45 ? 'var(--risk-med)' : 'var(--risk-high)';
+    });
+
+    $('loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('loginError').textContent = '';
+      try {
+        const user = await S.login({
+          email: $('loginEmail').value,
+          password: $('loginPassword').value,
+          remember: $('loginRemember').checked
+        });
+        prefillFromUser(user);
+        renderAccountUI();
+        toast(`Welcome back, ${user.name}!`);
+      } catch (err) {
+        $('loginError').textContent = err.message;
+      }
+    });
+
+    $('tryDemoAccountBtn').addEventListener('click', async () => {
+      $('loginEmail').value = 'demo@nova.local';
+      $('loginPassword').value = 'Nova2026!';
+      try {
+        const user = await S.login({ email: 'demo@nova.local', password: 'Nova2026!' });
+        prefillFromUser(user);
+        renderAccountUI();
+        toast(`Signed into Demo Account (${user.name}).`);
+      } catch (err) {
+        $('loginError').textContent = err.message;
+      }
+    });
+
+    $('signupForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('signupError').textContent = '';
+      if ($('signupPassword').value !== $('signupConfirm').value) {
+        $('signupError').textContent = 'Passwords do not match.';
+        return;
+      }
+      try {
+        const user = await S.signup({
+          name: $('signupName').value,
+          email: $('signupEmail').value,
+          password: $('signupPassword').value,
+          age: $('signupAge').value
+        });
+        prefillFromUser(user);
+        renderAccountUI();
+        toast(`Account created! Welcome, ${user.name}.`);
+      } catch (err) {
+        $('signupError').textContent = err.message;
+      }
+    });
+
+    $('logoutBtn').addEventListener('click', () => {
+      S.logout();
+      renderAccountUI();
+      toast('Signed out. You can continue using Nova as a guest.');
+    });
+
+    $('profileForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const updated = S.updateUserProfile({
+        name: $('profName').value,
+        profile: {
+          age: Number($('profAge').value) || 32,
+          heightCm: Number($('profHeight').value) || 170,
+          weightKg: Number($('profWeight').value) || 68,
+          familyHistory: $('profFamily').checked
+        }
+      });
+      prefillFromUser(updated);
+      renderAccountUI();
+      toast('Profile saved and applied to health checks.');
+    });
+
+    $('profExportBtn').addEventListener('click', () => {
+      SH.downloadFile('nova-account-data.json', JSON.stringify(S.exportAllData(), null, 2), 'application/json');
+      toast('Exported account data JSON.');
+    });
+
+    $('profDeleteBtn').addEventListener('click', () => {
+      if (!confirm('Delete this local account from your browser?')) return;
+      S.deleteCurrentUser();
+      renderAccountUI();
+      toast('Local account deleted.');
+    });
+
+    // Cross-tab live sync with settings.html!
+    window.addEventListener('storage', (e) => {
+      if (e.key === S.KEYS.settings) {
+        syncThemeUI();
+        if (state.view === 'share') refreshSharePreview();
+      }
+      if (e.key === S.KEYS.history || e.key === S.KEYS.latest) {
+        updateRailBadges();
+        if (state.view === 'history') renderHistory();
+      }
+    });
+  });
+})();
+
+
+/* === Single-file separate Settings tab launcher === */
+(function() {
+  const SETTINGS_DOC = "<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"light\">\n<head>\n  <meta charset=\"UTF-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n  <title>Settings \u2014 Nova</title>\n  <link rel=\"icon\" type=\"image/svg+xml\" href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f766e'/%3E%3Cpath d='M4 16h5l3.5-8L18 24l3.5-8H28' fill='none' stroke='%23ffffff' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\" />\n  <meta name=\"description\" content=\"Dedicated Settings tab for Nova appearance, voice commandant preferences, health units, AI sharing defaults, and privacy controls.\" />\n  <style>\n/* Nova \u2014 AI Healthcare Assistance & Risk Prediction Design System */\n:root {\n  /* Light Theme Tokens \u2014 Calm Clinical Porcelain & Teal */\n  --bg-canvas: #f3f6f7;\n  --bg-surface: #ffffff;\n  --bg-elevated: #ffffff;\n  --bg-subtle: #edf2f4;\n  --bg-rail-primary: #eaf0f2;\n  --bg-rail-secondary: #f8fbfc;\n  --bg-input: #f7fafb;\n  --bg-hover: rgba(15, 118, 110, 0.07);\n  --bg-active: rgba(15, 118, 110, 0.12);\n\n  --text-primary: #102026;\n  --text-secondary: #41555e;\n  --text-muted: #647882;\n  --text-inverse: #ffffff;\n\n  --border-subtle: #dde5e9;\n  --border-strong: #c2d0d6;\n  --border-focus: #0f766e;\n\n  --accent: #0f766e;\n  --accent-hover: #0b5d57;\n  --accent-soft: #e3f4f2;\n  --accent-ink: #0a544e;\n\n  --risk-low: #15803d;\n  --risk-low-bg: #eaf7ee;\n  --risk-low-border: #bfe5ca;\n\n  --risk-med: #b45309;\n  --risk-med-bg: #fef4e3;\n  --risk-med-border: #f7d9a3;\n\n  --risk-high: #b91c1c;\n  --risk-high-bg: #fdecec;\n  --risk-high-border: #f6c4c4;\n\n  --info: #0369a1;\n  --info-bg: #e7f4fb;\n\n  --shadow-xs: 0 1px 2px rgba(16, 32, 38, 0.05);\n  --shadow-sm: 0 2px 8px rgba(16, 32, 38, 0.06);\n  --shadow-md: 0 10px 28px rgba(16, 32, 38, 0.08);\n  --shadow-orb: 0 14px 40px rgba(15, 118, 110, 0.22);\n\n  --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;\n  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;\n  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;\n\n  --rail-primary-w: 220px;\n  --rail-secondary-w: 232px;\n  --topbar-h: 58px;\n  --radius-sm: 8px;\n  --radius-md: 12px;\n  --radius-lg: 16px;\n  --radius-xl: 22px;\n  --radius-full: 999px;\n\n  --transition-fast: 150ms cubic-bezier(0.22, 1, 0.36, 1);\n  --transition-med: 240ms cubic-bezier(0.22, 1, 0.36, 1);\n  color-scheme: light;\n}\n\n[data-theme='dark'] {\n  /* Dark Theme Tokens \u2014 Refined Slate Charcoal & Seafoam Teal (No Purple!) */\n  --bg-canvas: #0d1316;\n  --bg-surface: #141d21;\n  --bg-elevated: #192429;\n  --bg-subtle: #1c282e;\n  --bg-rail-primary: #10171b;\n  --bg-rail-secondary: #121a1e;\n  --bg-input: #0f171b;\n  --bg-hover: rgba(45, 212, 191, 0.08);\n  --bg-active: rgba(45, 212, 191, 0.14);\n\n  --text-primary: #ebf2f4;\n  --text-secondary: #b4c4cb;\n  --text-muted: #7f959f;\n  --text-inverse: #091315;\n\n  --border-subtle: #213036;\n  --border-strong: #2f424a;\n  --border-focus: #2dd4bf;\n\n  --accent: #2dd4bf;\n  --accent-hover: #5eead4;\n  --accent-soft: rgba(45, 212, 191, 0.14);\n  --accent-ink: #5eead4;\n\n  --risk-low: #34d399;\n  --risk-low-bg: rgba(52, 211, 153, 0.12);\n  --risk-low-border: rgba(52, 211, 153, 0.28);\n\n  --risk-med: #fbbf24;\n  --risk-med-bg: rgba(251, 191, 36, 0.12);\n  --risk-med-border: rgba(251, 191, 36, 0.28);\n\n  --risk-high: #f87171;\n  --risk-high-bg: rgba(248, 113, 113, 0.12);\n  --risk-high-border: rgba(248, 113, 113, 0.30);\n\n  --info: #38bdf8;\n  --info-bg: rgba(56, 189, 248, 0.12);\n\n  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);\n  --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.28);\n  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.42);\n  --shadow-orb: 0 16px 46px rgba(45, 212, 191, 0.22);\n\n  color-scheme: dark;\n}\n\n[data-density='compact'] {\n  --rail-primary-w: 204px;\n  --rail-secondary-w: 214px;\n  --topbar-h: 52px;\n}\n\n[data-reduce-motion='true'] * {\n  animation-duration: 0.01ms !important;\n  animation-iteration-count: 1 !important;\n  transition-duration: 0.01ms !important;\n}\n\n/* Reset & Base */\n*,\n*::before,\n*::after {\n  box-sizing: border-box;\n}\n\nhtml,\nbody {\n  margin: 0;\n  padding: 0;\n  height: 100%;\n  background: var(--bg-canvas);\n  color: var(--text-primary);\n  font-family: var(--font-body);\n  font-size: 14px;\n  line-height: 1.5;\n  -webkit-font-smoothing: antialiased;\n  overflow-x: hidden;\n}\n\nh1, h2, h3, h4, h5 {\n  margin: 0;\n  font-family: var(--font-display);\n  letter-spacing: -0.02em;\n  color: var(--text-primary);\n}\n\np {\n  margin: 0;\n}\n\na {\n  color: var(--accent-ink);\n  text-decoration: none;\n}\n\nbutton, input, select, textarea {\n  font: inherit;\n  color: inherit;\n}\n\nbutton {\n  cursor: pointer;\n  background: none;\n  border: none;\n}\n\n:focus-visible {\n  outline: 2px solid var(--border-focus);\n  outline-offset: 2px;\n}\n\n.mono {\n  font-family: var(--font-mono);\n  font-variant-numeric: tabular-nums;\n}\n\n.tabular {\n  font-variant-numeric: tabular-nums;\n}\n\n.sr-only {\n  position: absolute;\n  width: 1px;\n  height: 1px;\n  padding: 0;\n  margin: -1px;\n  overflow: hidden;\n  clip: rect(0, 0, 0, 0);\n  white-space: nowrap;\n  border: 0;\n}\n\n/* Subtle surface texture for visual depth */\n.app-shell {\n  display: grid;\n  grid-template-columns: var(--rail-primary-w) var(--rail-secondary-w) minmax(0, 1fr);\n  min-height: 100vh;\n  background: var(--bg-canvas);\n}\n\n/* ========== VERTICAL BAR 1: PRIMARY MENU BAR ========== */\n.rail-primary {\n  position: sticky;\n  top: 0;\n  height: 100vh;\n  display: flex;\n  flex-direction: column;\n  padding: 16px 12px 14px;\n  background: var(--bg-rail-primary);\n  border-right: 1px solid var(--border-subtle);\n  z-index: 30;\n  overflow-y: auto;\n}\n\n.brand {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  padding: 6px 8px 16px;\n  margin-bottom: 6px;\n  border-bottom: 1px solid var(--border-subtle);\n}\n\n.brand-mark {\n  width: 34px;\n  height: 34px;\n  border-radius: 10px;\n  background: var(--accent);\n  color: var(--text-inverse);\n  display: grid;\n  place-items: center;\n  flex-shrink: 0;\n  box-shadow: var(--shadow-xs);\n}\n\n.brand-text {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n\n.brand-name {\n  font-family: var(--font-display);\n  font-weight: 800;\n  font-size: 16px;\n  letter-spacing: -0.03em;\n  line-height: 1.1;\n}\n\n.brand-sub {\n  font-size: 11px;\n  color: var(--text-muted);\n  margin-top: 2px;\n}\n\n.rail-section-label {\n  font-size: 10.5px;\n  font-weight: 700;\n  letter-spacing: 0.08em;\n  text-transform: uppercase;\n  color: var(--text-muted);\n  padding: 12px 10px 6px;\n}\n\n.rail-nav {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n\n.rail-link {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  width: 100%;\n  padding: 9px 10px;\n  border-radius: var(--radius-sm);\n  color: var(--text-secondary);\n  font-weight: 500;\n  font-size: 13.5px;\n  text-align: left;\n  transition: background var(--transition-fast), color var(--transition-fast), transform var(--transition-fast);\n  position: relative;\n}\n\n.rail-link svg {\n  width: 17px;\n  height: 17px;\n  flex-shrink: 0;\n  opacity: 0.85;\n}\n\n.rail-link:hover {\n  background: var(--bg-hover);\n  color: var(--text-primary);\n}\n\n.rail-link.active {\n  background: var(--bg-active);\n  color: var(--accent-ink);\n  font-weight: 600;\n}\n\n.rail-link.active svg {\n  opacity: 1;\n}\n\n.rail-badge {\n  margin-left: auto;\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 6px;\n  border-radius: var(--radius-full);\n  background: var(--bg-surface);\n  border: 1px solid var(--border-subtle);\n  color: var(--text-muted);\n  font-family: var(--font-mono);\n}\n\n.rail-ext-icon {\n  margin-left: auto;\n  width: 13px !important;\n  height: 13px !important;\n  opacity: 0.55 !important;\n}\n\n.rail-spacer {\n  flex: 1;\n  min-height: 16px;\n}\n\n.rail-divider {\n  height: 1px;\n  background: var(--border-subtle);\n  margin: 10px 6px;\n}\n\n.account-rail-btn {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  width: 100%;\n  padding: 8px 10px;\n  border-radius: var(--radius-md);\n  background: var(--bg-surface);\n  border: 1px solid var(--border-subtle);\n  transition: border-color var(--transition-fast), background var(--transition-fast);\n  text-align: left;\n}\n\n.account-rail-btn:hover {\n  border-color: var(--border-strong);\n  background: var(--bg-elevated);\n}\n\n.account-rail-btn.active {\n  border-color: var(--accent);\n  background: var(--accent-soft);\n}\n\n.avatar-circle {\n  width: 30px;\n  height: 30px;\n  border-radius: 50%;\n  background: var(--bg-subtle);\n  color: var(--text-secondary);\n  font-family: var(--font-display);\n  font-weight: 700;\n  font-size: 12px;\n  display: grid;\n  place-items: center;\n  flex-shrink: 0;\n  border: 1px solid var(--border-subtle);\n}\n\n.avatar-circle.signed-in {\n  background: var(--accent);\n  color: var(--text-inverse);\n  border-color: transparent;\n}\n\n.account-rail-meta {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  flex: 1;\n}\n\n.account-rail-name {\n  font-size: 12.5px;\n  font-weight: 600;\n  color: var(--text-primary);\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.account-rail-status {\n  font-size: 11px;\n  color: var(--text-muted);\n}\n\n.theme-toggle-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 6px 8px 2px;\n  margin-top: 6px;\n}\n\n.theme-segmented {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  background: var(--bg-subtle);\n  border: 1px solid var(--border-subtle);\n  border-radius: var(--radius-sm);\n  padding: 2px;\n  width: 100%;\n  gap: 2px;\n}\n\n.theme-seg-btn {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  font-size: 12px;\n  font-weight: 500;\n  padding: 5px 8px;\n  border-radius: 6px;\n  color: var(--text-muted);\n  transition: all var(--transition-fast);\n}\n\n.theme-seg-btn.active {\n  background: var(--bg-surface);\n  color: var(--text-primary);\n  box-shadow: var(--shadow-xs);\n  font-weight: 600;\n}\n\n/* ========== VERTICAL BAR 2: DEDICATED HEALTH CHECK BAR ========== */\n.rail-secondary {\n  position: sticky;\n  top: 0;\n  height: 100vh;\n  display: flex;\n  flex-direction: column;\n  padding: 16px 12px 14px;\n  background: var(--bg-rail-secondary);\n  border-right: 1px solid var(--border-subtle);\n  z-index: 25;\n  overflow-y: auto;\n}\n\n.rail-secondary-head {\n  padding: 6px 6px 14px;\n  margin-bottom: 6px;\n  border-bottom: 1px solid var(--border-subtle);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n\n.rail-secondary-title {\n  font-family: var(--font-display);\n  font-size: 13px;\n  font-weight: 700;\n  letter-spacing: -0.01em;\n}\n\n.rail-secondary-sub {\n  font-size: 11px;\n  color: var(--text-muted);\n  margin-top: 2px;\n}\n\n.health-rail-list {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n\n.health-check-item {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  width: 100%;\n  padding: 7.5px 9px;\n  border-radius: var(--radius-md);\n  border: 1px solid transparent;\n  background: transparent;\n  text-align: left;\n  transition: background var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);\n}\n\n.health-check-item:hover {\n  background: var(--bg-hover);\n  border-color: var(--border-subtle);\n}\n\n.health-check-item.active {\n  background: var(--bg-surface);\n  border-color: var(--border-strong);\n  box-shadow: var(--shadow-xs);\n}\n\n.hc-top {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.hc-icon {\n  width: 26px;\n  height: 26px;\n  border-radius: 7px;\n  background: var(--bg-subtle);\n  color: var(--text-secondary);\n  display: grid;\n  place-items: center;\n  flex-shrink: 0;\n}\n\n.health-check-item.active .hc-icon {\n  background: var(--accent-soft);\n  color: var(--accent-ink);\n}\n\n.health-check-item.emergency .hc-icon {\n  color: var(--risk-high);\n  background: var(--risk-high-bg);\n}\n\n.hc-name {\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--text-primary);\n  flex: 1;\n}\n\n.hc-desc {\n  font-size: 11.5px;\n  color: var(--text-muted);\n  padding-left: 34px;\n  line-height: 1.35;\n}\n\n.hc-status-dot {\n  width: 7px;\n  height: 7px;\n  border-radius: 50%;\n  background: var(--border-strong);\n  flex-shrink: 0;\n}\n\n.hc-status-dot.low { background: var(--risk-low); }\n.hc-status-dot.medium { background: var(--risk-med); }\n.hc-status-dot.high { background: var(--risk-high); }\n\n.hc-last-chip {\n  margin-left: 34px;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  font-size: 10.5px;\n  font-weight: 600;\n  font-family: var(--font-mono);\n  padding: 1px 6px;\n  border-radius: var(--radius-full);\n  width: fit-content;\n}\n\n.hc-last-chip.low { background: var(--risk-low-bg); color: var(--risk-low); }\n.hc-last-chip.medium { background: var(--risk-med-bg); color: var(--risk-med); }\n.hc-last-chip.high { background: var(--risk-high-bg); color: var(--risk-high); }\n\n.rail-privacy-box {\n  margin-top: auto;\n  padding: 10px 11px;\n  border-radius: var(--radius-md);\n  background: var(--bg-surface);\n  border: 1px solid var(--border-subtle);\n  font-size: 11.5px;\n  color: var(--text-muted);\n  line-height: 1.45;\n}\n\n.rail-privacy-box strong {\n  display: block;\n  color: var(--text-primary);\n  font-size: 11.5px;\n  margin-bottom: 2px;\n}\n\n/* ========== MAIN WORKSPACE AREA ========== */\n.main-shell {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  min-height: 100vh;\n}\n\n.topbar {\n  position: sticky;\n  top: 0;\n  height: var(--topbar-h);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  padding: 0 24px;\n  background: color-mix(in srgb, var(--bg-canvas) 86%, transparent);\n  backdrop-filter: blur(12px);\n  -webkit-backdrop-filter: blur(12px);\n  border-bottom: 1px solid var(--border-subtle);\n  z-index: 20;\n}\n\n.topbar-left {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  min-width: 0;\n}\n\n.topbar-title {\n  font-family: var(--font-display);\n  font-size: 15px;\n  font-weight: 700;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.topbar-right {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  flex-shrink: 0;\n}\n\n.mobile-menu-btn {\n  display: none;\n  align-items: center;\n  gap: 5px;\n  padding: 6px 9px;\n  border-radius: var(--radius-sm);\n  border: 1px solid var(--border-subtle);\n  background: var(--bg-surface);\n  font-size: 12px;\n  font-weight: 600;\n  color: var(--text-primary);\n}\n\n.disclaimer-pill {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  padding: 4px 10px;\n  border-radius: var(--radius-full);\n  background: var(--bg-surface);\n  border: 1px solid var(--border-subtle);\n  font-size: 11.5px;\n  color: var(--text-secondary);\n  white-space: nowrap;\n}\n\n.disclaimer-pill svg {\n  color: var(--risk-med);\n  width: 14px;\n  height: 14px;\n  flex-shrink: 0;\n}\n\n/* Main Content */\n.content-wrap {\n  width: 100%;\n  max-width: 1060px;\n  margin: 0 auto;\n  padding: 26px 28px 64px;\n  flex: 1;\n}\n\n.view-panel {\n  display: none;\n  animation: fadeSlideIn 220ms cubic-bezier(0.22, 1, 0.36, 1);\n}\n\n.view-panel.active {\n  display: block;\n}\n\n@keyframes fadeSlideIn {\n  from { opacity: 0; transform: translateY(6px); }\n  to { opacity: 1; transform: translateY(0); }\n}\n\n.page-header {\n  display: flex;\n  align-items: flex-end;\n  justify-content: space-between;\n  gap: 16px;\n  margin-bottom: 22px;\n  flex-wrap: wrap;\n}\n\n.page-eyebrow {\n  font-size: 11px;\n  font-weight: 700;\n  text-transform: uppercase;\n  letter-spacing: 0.08em;\n  color: var(--accent-ink);\n  margin-bottom: 6px;\n}\n\n.page-title {\n  font-size: clamp(24px, 3vw, 31px);\n  font-weight: 800;\n  letter-spacing: -0.03em;\n  line-height: 1.15;\n}\n\n.page-subtitle {\n  font-size: 14px;\n  color: var(--text-secondary);\n  margin-top: 6px;\n  max-width: 640px;\n}\n\n/* Buttons */\n.btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 7px;\n  padding: 9px 15px;\n  border-radius: var(--radius-sm);\n  font-size: 13.5px;\n  font-weight: 600;\n  transition: all var(--transition-fast);\n  border: 1px solid transparent;\n  white-space: nowrap;\n}\n\n.btn svg {\n  width: 16px;\n  height: 16px;\n  flex-shrink: 0;\n}\n\n.btn-primary {\n  background: var(--accent);\n  color: var(--text-inverse);\n}\n\n.btn-primary:hover {\n  background: var(--accent-hover);\n  transform: translateY(-1px);\n}\n\n.btn-primary:disabled {\n  opacity: 0.45;\n  cursor: not-allowed;\n  transform: none;\n}\n\n.btn-secondary {\n  background: var(--bg-surface);\n  color: var(--text-primary);\n  border-color: var(--border-strong);\n}\n\n.btn-secondary:hover {\n  background: var(--bg-subtle);\n}\n\n.btn-ghost {\n  background: transparent;\n  color: var(--text-secondary);\n  border-color: transparent;\n}\n\n.btn-ghost:hover {\n  background: var(--bg-hover);\n  color: var(--text-primary);\n}\n\n.btn-danger {\n  background: var(--risk-high-bg);\n  color: var(--risk-high);\n  border-color: var(--risk-high-border);\n}\n\n.btn-danger:hover {\n  filter: brightness(0.96);\n}\n\n.btn-sm {\n  padding: 6px 11px;\n  font-size: 12.5px;\n}\n\n.btn-icon {\n  padding: 7px;\n  border-radius: var(--radius-sm);\n  border: 1px solid var(--border-subtle);\n  background: var(--bg-surface);\n  color: var(--text-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n}\n\n.btn-icon:hover {\n  color: var(--text-primary);\n  border-color: var(--border-strong);\n}\n\n/* Surfaces / Cards */\n.surface {\n  background: var(--bg-surface);\n  border: 1px solid var(--border-subtle);\n  border-radius: var(--radius-lg);\n  padding: 20px 22px;\n  box-shadow: var(--shadow-xs);\n}\n\n.surface + .surface {\n  margin-top: 16px;\n}\n\n.surface-title {\n  font-family: var(--font-display);\n  font-size: 15.5px;\n  font-weight: 700;\n  margin-bottom: 4px;\n}\n\n.surface-desc {\n  font-size: 12.5px;\n  color: var(--text-muted);\n}\n\n/* Safety Callout Banner */\n.safety-banner {\n  display: flex;\n  align-items: flex-start;\n  gap: 12px;\n  padding: 12px 15px;\n  border-radius: var(--radius-md);\n  background: var(--risk-med-bg);\n  border: 1px solid var(--risk-med-border);\n  color: var(--text-primary);\n  font-size: 12.5px;\n  line-height: 1.5;\n  margin-bottom: 18px;\n}\n\n.safety-banner svg {\n  color: var(--risk-med);\n  width: 18px;\n  height: 18px;\n  flex-shrink: 0;\n  margin-top: 1px;\n}\n\n/* ========== VOICE COMMANDANT STAGE ========== */\n.voice-hero {\n  background: var(--bg-surface);\n  border: 1px solid var(--border-subtle);\n  border-radius: var(--radius-xl);\n  padding: 28px 28px 24px;\n  box-shadow: var(--shadow-sm);\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  text-align: center;\n  position: relative;\n  overflow: hidden;\n}\n\n.voice-orb-wrap {\n  position: relative;\n  width: 132px;\n  height: 132px;\n  display: grid;\n  place-items: center;\n  margin: 8px 0 18px;\n}\n\n.voice-ring {\n  position: absolute;\n  inset: 0;\n  border-radius: 50%;\n  border: 1.5px solid var(--accent);\n  opacity: 0.16;\n  transition: transform 240ms ease, opacity 240ms ease;\n}\n\n.voice-ring.r2 {\n  inset: 12px;\n  opacity: 0.25;\n}\n\n.voice-orb {\n  width: 84px;\n  height: 84px;\n  border-radius: 50%;\n  background: var(--accent);\n  color: var(--text-inverse);\n  display: grid;\n  place-items: center;\n  box-shadow: var(--shadow-orb);\n  transition: transform var(--transition-fast), background var(--transition-fast);\n  position: relative;\n  z-index: 2;\n}\n\n.voice-orb:hover {\n  transform: scale(1.05);\n}\n\n.voice-orb:active {\n  transform: scale(0.97);\n}\n\n.voice-orb svg {\n  width: 32px;\n  height: 32px;\n}\n\n.voice-hero.listening .voice-ring {\n  animation: orbPulse 1.6s ease-out infinite;\n  opacity: 0.55;\n}\n\n.voice-hero.listening .voice-ring.r2 {\n  animation-delay: 0.4s;\n}\n\n.voice-hero.speaking .voice-orb {\n  background: var(--accent-hover);\n  transform: scale(1.04);\n}\n\n@keyframes orbPulse {\n  0% { transform: scale(0.76); opacity: 0.65; }\n  100% { transform: scale(1.22); opacity: 0; }\n}\n\n.waveform {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 4px;\n  height: 26px;\n  margin-bottom: 10px;\n}\n\n.wave-bar {\n  width: 4px;\n  height: 6px;\n  border-radius: 99px;\n  background: var(--border-strong);\n  transition: height 140ms ease, background 180ms ease;\n}\n\n.voice-hero.listening .wave-bar,\n.voice-hero.speaking .wave-bar {\n  background: var(--accent);\n  animation: waveDance 0.85s ease-in-out infinite alternate;\n}\n\n.wave-bar:nth-child(2) { animation-delay: 0.08s; }\n.wave-bar:nth-child(3) { animation-delay: 0.16s; }\n.wave-bar:nth-child(4) { animation-delay: 0.24s; }\n.wave-bar:nth-child(5) { animation-delay: 0.32s; }\n.wave-bar:nth-child(6) { animation-delay: 0.20s; }\n.wave-bar:nth-child(7) { animation-delay: 0.12s; }\n.wave-bar:nth-child(8) { animation-delay: 0.28s; }\n.wave-bar:nth-child(9) { animation-delay: 0.06s; }\n\n@keyframes waveDance {\n  0% { height: 6px; }\n  100% { height: 24px; }\n}\n\n.voice-status-label {\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--text-primary);\n  margin-bottom: 4px;\n}\n\n.voice-live-reply {\n  font-size: 14px;\n  color: var(--text-secondary);\n  max-width: 600px;\n  min-height: 22px;\n  margin-bottom: 18px;\n}\n\n.voice-input-bar {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  width: 100%;\n  max-width: 660px;\n  background: var(--bg-input);\n  border: 1px solid var(--border-strong);\n  border-radius: var(--radius-md);\n  padding: 6px 6px 6px 14px;\n  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);\n}\n\n.voice-input-bar:focus-within {\n  border-color: var(--accent);\n  box-shadow: 0 0 0 3px var(--accent-soft);\n}\n\n.voice-input-bar input {\n  flex: 1;\n  border: none;\n  background: transparent;\n  padding: 6px 0;\n  font-size: 13.5px;\n  outline: none;\n  min-width: 0;\n}\n\n.voice-chips {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: center;\n  gap: 8px;\n  margin-top: 16px;\n  max-width: 780px;\n}\n\n.chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  padding: 6px 12px;\n  border-radius: var(--radius-full);\n  background: var(--bg-subtle);\n  border: 1px solid var(--border-subtle);\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--text-secondary);\n  transition: all var(--transition-fast);\n}\n\n.chip:hover {\n  background: var(--accent-soft);\n  border-color: var(--accent);\n  color: var(--accent-ink);\n}\n\n.chip.selected {\n  background: var(--accent);\n  border-color: var(--accent);\n  color: var(--text-inverse);\n}\n\n.voice-controls-row {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 10px;\n  margin-top: 14px;\n  flex-wrap: wrap;\n  font-size: 12px;\n  color: var(--text-muted);\n}\n\n/* Two-column utility layouts */\n.split-grid {\n  display: grid;\n  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);\n  gap: 18px;\n  margin-top: 18px;\n  align-items: start;\n}\n\n.split-grid-equal {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 16px;\n}\n\n/* Transcript / Command Log */\n.log-list {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  margin-top: 14px;\n  max-height: 360px;\n  overflow-y: auto;\n  padding-right: 4px;\n}\n\n.log-item {\n  padding: 12px 14px;\n  border-radius: var(--radius-md);\n  background: var(--bg-input);\n  border: 1px solid var(--border-subtle);\n}\n\n.log-item-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-bottom: 5px;\n  font-size: 11px;\n  color: var(--text-muted);\n}\n\n.intent-tag {\n  font-family: var(--font-mono);\n  font-size: 10.5px;\n  font-weight: 600;\n  padding: 1px 7px;\n  border-radius: var(--radius-full);\n  background: var(--accent-soft);\n  color: var(--accent-ink);\n}\n\n.log-user {\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--text-primary);\n  margin-bottom: 4px;\n}\n\n.log-reply {\n  font-size: 12.5px;\n  color: var(--text-secondary);\n  line-height: 1.5;\n}\n\n/* Quick Share AI strip */\n.ai-share-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));\n  gap: 8px;\n  margin-top: 14px;\n}\n\n.ai-btn {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  padding: 9px 10px;\n  border-radius: var(--radius-sm);\n  border: 1px solid var(--border-subtle);\n  background: var(--bg-input);\n  font-size: 12.5px;\n  font-weight: 600;\n  color: var(--text-primary);\n  transition: all var(--transition-fast);\n}\n\n.ai-btn:hover {\n  border-color: var(--accent);\n  background: var(--accent-soft);\n  color: var(--accent-ink);\n}\n\n/* ========== FORMS & VALIDATION ========== */\n.form-grid {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 14px 16px;\n}\n\n.field {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n}\n\n.field.full {\n  grid-column: 1 / -1;\n}\n\n.field > label:not(.checkbox-row) {\n  font-size: 12.5px;\n  font-weight: 600;\n  color: var(--text-secondary);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n}\n\n.field-hint {\n  font-size: 11px;\n  font-weight: 400;\n  color: var(--text-muted);\n  font-family: var(--font-mono);\n}\n\n.input,\n.select,\n.textarea {\n  width: 100%;\n  padding: 9px 11px;\n  border-radius: var(--radius-sm);\n  border: 1px solid var(--border-strong);\n  background: var(--bg-input);\n  color: var(--text-primary);\n  font-size: 13.5px;\n  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);\n}\n\n.textarea {\n  resize: vertical;\n  min-height: 110px;\n  font-family: var(--font-mono);\n  font-size: 12.5px;\n  line-height: 1.55;\n}\n\n.input:focus,\n.select:focus,\n.textarea:focus {\n  outline: none;\n  border-color: var(--accent);\n  box-shadow: 0 0 0 3px var(--accent-soft);\n}\n\n.input.invalid {\n  border-color: var(--risk-high);\n  background: var(--risk-high-bg);\n}\n\n.field-error {\n  font-size: 11.5px;\n  color: var(--risk-high);\n  font-weight: 500;\n  min-height: 15px;\n}\n\n.symptom-grid {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 7px;\n  margin-top: 4px;\n}\n\n/* ========== RISK RESULT DISPLAY ========== */\n.risk-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  padding: 4px 12px;\n  border-radius: var(--radius-full);\n  font-size: 12px;\n  font-weight: 700;\n  text-transform: uppercase;\n  letter-spacing: 0.05em;\n}\n\n.risk-badge.low { background: var(--risk-low-bg); color: var(--risk-low); border: 1px solid var(--risk-low-border); }\n.risk-badge.medium { background: var(--risk-med-bg); color: var(--risk-med); border: 1px solid var(--risk-med-border); }\n.risk-badge.high { background: var(--risk-high-bg); color: var(--risk-high); border: 1px solid var(--risk-high-border); }\n\n.risk-meter {\n  margin: 16px 0 12px;\n}\n\n.risk-score-row {\n  display: flex;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 10px;\n  margin-bottom: 8px;\n}\n\n.risk-score-num {\n  font-family: var(--font-display);\n  font-size: 38px;\n  font-weight: 800;\n  letter-spacing: -0.04em;\n  line-height: 1;\n}\n\n.risk-score-num.low { color: var(--risk-low); }\n.risk-score-num.medium { color: var(--risk-med); }\n.risk-score-num.high { color: var(--risk-high); }\n\n.progress-track {\n  width: 100%;\n  height: 10px;\n  border-radius: 99px;\n  background: var(--bg-subtle);\n  overflow: hidden;\n  border: 1px solid var(--border-subtle);\n}\n\n.progress-fill {\n  height: 100%;\n  border-radius: 99px;\n  transition: width 380ms cubic-bezier(0.22, 1, 0.36, 1);\n}\n\n.progress-fill.low { background: var(--risk-low); }\n.progress-fill.medium { background: var(--risk-med); }\n.progress-fill.high { background: var(--risk-high); }\n\n.explanation-box {\n  padding: 13px 14px;\n  border-radius: var(--radius-md);\n  background: var(--bg-input);\n  border: 1px solid var(--border-subtle);\n  font-size: 13.5px;\n  line-height: 1.55;\n  color: var(--text-primary);\n  margin: 12px 0;\n}\n\n.factor-list {\n  display: flex;\n  flex-direction: column;\n  gap: 9px;\n  margin-top: 12px;\n}\n\n.factor-row {\n  display: grid;\n  grid-template-columns: 128px 1fr 48px;\n  align-items: center;\n  gap: 10px;\n  font-size: 12.5px;\n}\n\n.factor-bar-bg {\n  height: 7px;\n  background: var(--bg-subtle);\n  border-radius: 99px;\n  overflow: hidden;\n}\n\n.factor-bar-fill {\n  height: 100%;\n  border-radius: 99px;\n  background: var(--accent);\n}\n\n.factor-bar-fill.warn { background: var(--risk-med); }\n.factor-bar-fill.alert { background: var(--risk-high); }\n\n.result-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px;\n  margin-top: 16px;\n}\n\n/* ========== METRICS & CONFUSION MATRIX ========== */\n.metrics-kpi-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));\n  gap: 12px;\n  margin-bottom: 18px;\n}\n\n.kpi-box {\n  padding: 14px 16px;\n  border-radius: var(--radius-md);\n  background: var(--bg-surface);\n  border: 1px solid var(--border-subtle);\n}\n\n.kpi-box.highlight {\n  background: var(--accent-soft);\n  border-color: var(--accent);\n}\n\n.kpi-label {\n  font-size: 11.5px;\n  font-weight: 600;\n  color: var(--text-muted);\n  text-transform: uppercase;\n  letter-spacing: 0.05em;\n}\n\n.kpi-value {\n  font-family: var(--font-display);\n  font-size: 26px;\n  font-weight: 800;\n  letter-spacing: -0.03em;\n  margin-top: 4px;\n  color: var(--text-primary);\n}\n\n.kpi-note {\n  font-size: 11px;\n  color: var(--text-secondary);\n  margin-top: 2px;\n}\n\n.cm-grid {\n  display: grid;\n  grid-template-columns: auto 1fr 1fr;\n  gap: 8px;\n  align-items: stretch;\n  margin-top: 12px;\n}\n\n.cm-hdr {\n  font-size: 11px;\n  font-weight: 700;\n  color: var(--text-muted);\n  text-transform: uppercase;\n  display: grid;\n  place-items: center;\n  text-align: center;\n  padding: 4px;\n}\n\n.cm-cell {\n  padding: 14px 10px;\n  border-radius: var(--radius-md);\n  border: 1px solid var(--border-subtle);\n  text-align: center;\n}\n\n.cm-cell.tp, .cm-cell.tn {\n  background: var(--risk-low-bg);\n  border-color: var(--risk-low-border);\n}\n\n.cm-cell.fp {\n  background: var(--risk-med-bg);\n  border-color: var(--risk-med-border);\n}\n\n.cm-cell.fn {\n  background: var(--risk-high-bg);\n  border-color: var(--risk-high-border);\n}\n\n.cm-num {\n  font-family: var(--font-mono);\n  font-size: 22px;\n  font-weight: 700;\n}\n\n.cm-tag {\n  font-size: 11px;\n  color: var(--text-secondary);\n  margin-top: 2px;\n}\n\n/* Limitations Table */\n.limitation-list {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  margin-top: 12px;\n}\n\n.limitation-row {\n  display: grid;\n  grid-template-columns: 36px 1fr;\n  gap: 12px;\n  padding: 12px 14px;\n  border-radius: var(--radius-md);\n  background: var(--bg-input);\n  border: 1px solid var(--border-subtle);\n}\n\n.limitation-num {\n  font-family: var(--font-mono);\n  font-weight: 700;\n  font-size: 13px;\n  color: var(--accent-ink);\n  width: 30px;\n  height: 30px;\n  border-radius: 8px;\n  background: var(--accent-soft);\n  display: grid;\n  place-items: center;\n}\n\n/* ========== SHARE WITH AI HUB ========== */\n.template-tabs {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 7px;\n  margin-bottom: 14px;\n}\n\n.checkbox-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  font-size: 13px;\n  color: var(--text-secondary);\n  cursor: pointer;\n}\n\n.checkbox-row input {\n  width: 15px;\n  height: 15px;\n  accent-color: var(--accent);\n}\n\n.share-card-preview {\n  padding: 18px;\n  border-radius: var(--radius-md);\n  background: var(--bg-input);\n  border: 1px solid var(--border-strong);\n  margin-top: 14px;\n}\n\n/* ========== ACCOUNT PAGE ========== */\n.auth-shell {\n  max-width: 540px;\n  margin: 0 auto;\n}\n\n.seg-tabs {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  background: var(--bg-subtle);\n  border: 1px solid var(--border-subtle);\n  border-radius: var(--radius-md);\n  padding: 4px;\n  gap: 4px;\n  margin-bottom: 20px;\n}\n\n.seg-tab {\n  padding: 9px 14px;\n  border-radius: 8px;\n  font-weight: 600;\n  font-size: 13.5px;\n  color: var(--text-muted);\n  transition: all var(--transition-fast);\n}\n\n.seg-tab.active {\n  background: var(--bg-surface);\n  color: var(--text-primary);\n  box-shadow: var(--shadow-xs);\n}\n\n.pw-strength-bar {\n  height: 4px;\n  border-radius: 99px;\n  background: var(--bg-subtle);\n  margin-top: 4px;\n  overflow: hidden;\n}\n\n.pw-strength-fill {\n  height: 100%;\n  width: 0;\n  transition: width 200ms ease, background 200ms ease;\n}\n\n/* ========== HISTORY ========== */\n.history-row {\n  display: grid;\n  grid-template-columns: 1fr auto;\n  gap: 14px;\n  align-items: center;\n  padding: 14px 16px;\n  border-radius: var(--radius-md);\n  background: var(--bg-input);\n  border: 1px solid var(--border-subtle);\n}\n\n.history-row + .history-row {\n  margin-top: 10px;\n}\n\n.sparkline-wrap {\n  width: 100%;\n  overflow-x: auto;\n  margin-top: 10px;\n}\n\n/* ========== SWITCH TOGGLE (Settings & Share) ========== */\n.switch-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 16px;\n  padding: 12px 0;\n  border-bottom: 1px solid var(--border-subtle);\n}\n\n.switch-row:last-child {\n  border-bottom: none;\n  padding-bottom: 0;\n}\n\n.switch {\n  position: relative;\n  display: inline-block;\n  width: 42px;\n  height: 24px;\n  flex-shrink: 0;\n}\n\n.switch input {\n  opacity: 0;\n  width: 0;\n  height: 0;\n}\n\n.switch-slider {\n  position: absolute;\n  inset: 0;\n  border-radius: 99px;\n  background: var(--border-strong);\n  transition: background var(--transition-fast);\n  cursor: pointer;\n}\n\n.switch-slider::before {\n  content: '';\n  position: absolute;\n  width: 18px;\n  height: 18px;\n  left: 3px;\n  top: 3px;\n  border-radius: 50%;\n  background: #ffffff;\n  transition: transform var(--transition-fast);\n  box-shadow: var(--shadow-xs);\n}\n\n.switch input:checked + .switch-slider {\n  background: var(--accent);\n}\n\n.switch input:checked + .switch-slider::before {\n  transform: translateX(18px);\n}\n\n/* ========== TOAST ========== */\n.toast-container {\n  position: fixed;\n  bottom: 20px;\n  right: 20px;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  z-index: 100;\n  pointer-events: none;\n}\n\n.toast {\n  pointer-events: auto;\n  padding: 10px 15px;\n  border-radius: var(--radius-md);\n  background: var(--text-primary);\n  color: var(--bg-surface);\n  font-size: 13px;\n  font-weight: 500;\n  box-shadow: var(--shadow-md);\n  animation: toastIn 220ms ease;\n  max-width: 340px;\n}\n\n@keyframes toastIn {\n  from { opacity: 0; transform: translateY(10px); }\n  to { opacity: 1; transform: translateY(0); }\n}\n\n/* Drawer backdrop for mobile */\n.drawer-backdrop {\n  display: none;\n  position: fixed;\n  inset: 0;\n  background: rgba(10, 16, 20, 0.48);\n  z-index: 40;\n}\n\n.drawer-backdrop.open {\n  display: block;\n}\n\n/* ========== SETTINGS STANDALONE PAGE LAYOUT ========== */\n.settings-shell {\n  display: grid;\n  grid-template-columns: 248px minmax(0, 1fr);\n  min-height: 100vh;\n}\n\n.settings-rail {\n  position: sticky;\n  top: 0;\n  height: 100vh;\n  background: var(--bg-rail-primary);\n  border-right: 1px solid var(--border-subtle);\n  padding: 18px 14px;\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n\n/* ========== RESPONSIVE ========== */\n@media (max-width: 1120px) {\n  :root {\n    --rail-primary-w: 200px;\n    --rail-secondary-w: 206px;\n  }\n  .split-grid {\n    grid-template-columns: 1fr;\n  }\n}\n\n@media (max-width: 900px) {\n  .app-shell {\n    grid-template-columns: 1fr;\n  }\n\n  .rail-primary,\n  .rail-secondary {\n    position: fixed;\n    top: 0;\n    left: 0;\n    height: 100vh;\n    width: 268px;\n    transform: translateX(-104%);\n    transition: transform var(--transition-med);\n    box-shadow: var(--shadow-md);\n    z-index: 50;\n  }\n\n  .rail-primary.open,\n  .rail-secondary.open {\n    transform: translateX(0);\n  }\n\n  .mobile-menu-btn {\n    display: inline-flex;\n  }\n\n  .disclaimer-pill {\n    display: none;\n  }\n\n  .content-wrap {\n    padding: 18px 16px 56px;\n  }\n\n  .topbar {\n    padding: 0 14px;\n  }\n\n  .form-grid,\n  .split-grid-equal {\n    grid-template-columns: 1fr;\n  }\n\n  .settings-shell {\n    grid-template-columns: 1fr;\n  }\n\n  .settings-rail {\n    position: static;\n    height: auto;\n    border-right: none;\n    border-bottom: 1px solid var(--border-subtle);\n    flex-direction: row;\n    overflow-x: auto;\n    padding: 10px 12px;\n  }\n}\n\n@media (max-width: 520px) {\n  .voice-hero {\n    padding: 20px 16px;\n  }\n  .factor-row {\n    grid-template-columns: 100px 1fr 40px;\n    font-size: 12px;\n  }\n  .history-row {\n    grid-template-columns: 1fr;\n  }\n}\n\n/* ========== PRINT STYLES (Doctor Visit PDF Export) ========== */\n@media print {\n  .rail-primary,\n  .rail-secondary,\n  .topbar,\n  .toast-container,\n  .result-actions,\n  .drawer-backdrop {\n    display: none !important;\n  }\n  .app-shell {\n    display: block;\n  }\n  .content-wrap {\n    max-width: 100%;\n    padding: 0;\n  }\n  .surface {\n    box-shadow: none;\n    border: 1px solid #cbd5e1;\n    break-inside: avoid;\n  }\n}\n\n</style>\n  <script>\n    (function () {\n      try {\n        var s = JSON.parse(localStorage.getItem('nova_settings_v1') || '{}');\n        var t = s.theme === 'system'\n          ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')\n          : (s.theme === 'dark' ? 'dark' : 'light');\n        document.documentElement.setAttribute('data-theme', t);\n      } catch (e) {}\n    })();\n  <\/script>\n</head>\n<body>\n  <div class=\"settings-shell\">\n    <!-- Vertical Settings Navigation Bar -->\n    <aside class=\"settings-rail\" aria-label=\"Settings sections\">\n      <div class=\"brand\" style=\"margin-bottom:10px;\">\n        <div class=\"brand-mark\" aria-hidden=\"true\">\n          <svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M22 12h-4l-3 8L9 4l-3 8H2\"/></svg>\n        </div>\n        <div class=\"brand-text\">\n          <span class=\"brand-name\">Settings</span>\n          <span class=\"brand-sub\">Separate Tab</span>\n        </div>\n      </div>\n\n      <a class=\"rail-link active\" href=\"#sec-appearance\">Appearance</a>\n      <a class=\"rail-link\" href=\"#sec-voice\">Voice Commandant</a>\n      <a class=\"rail-link\" href=\"#sec-health\">Units &amp; Thresholds</a>\n      <a class=\"rail-link\" href=\"#sec-share\">AI Sharing Defaults</a>\n      <a class=\"rail-link\" href=\"#sec-privacy\">Privacy &amp; Data</a>\n\n      <div class=\"rail-spacer\"></div>\n      <div class=\"rail-divider\"></div>\n      <a class=\"btn btn-secondary btn-sm\" href=\"#\" onclick=\"window.close(); return false;\" style=\"width:100%;\">\u2190 Back to Nova</a>\n    </aside>\n\n    <main class=\"content-wrap\" style=\"max-width:820px;\">\n      <div class=\"page-header\">\n        <div>\n          <div class=\"page-eyebrow\">Nova \u00b7 Dedicated Settings Tab</div>\n          <h1 class=\"page-title\">Preferences &amp; Controls</h1>\n          <p class=\"page-subtitle\">Changes save instantly and sync live with any open Nova tab via local browser events.</p>\n        </div>\n        <span class=\"intent-tag\" id=\"syncBadge\">LIVE SYNC</span>\n      </div>\n\n      <!-- Appearance -->\n      <section class=\"surface\" id=\"sec-appearance\">\n        <h2 class=\"surface-title\">Appearance &amp; Display</h2>\n        <p class=\"surface-desc\" style=\"margin-bottom:12px;\">Switch cleanly between Light, Dark, or follow your operating system.</p>\n\n        <div class=\"switch-row\">\n          <div>\n            <strong>Theme Mode</strong>\n            <div class=\"surface-desc\">Applies across all Nova tabs instantly.</div>\n          </div>\n          <select class=\"select\" id=\"setTheme\" style=\"width:160px;\">\n            <option value=\"light\">Light Mode</option>\n            <option value=\"dark\">Dark Mode</option>\n            <option value=\"system\">System Default</option>\n          </select>\n        </div>\n\n        <div class=\"switch-row\">\n          <div>\n            <strong>Interface Density</strong>\n            <div class=\"surface-desc\">Tighter vertical rail spacing for compact laptops.</div>\n          </div>\n          <select class=\"select\" id=\"setDensity\" style=\"width:160px;\">\n            <option value=\"comfortable\">Comfortable</option>\n            <option value=\"compact\">Compact</option>\n          </select>\n        </div>\n\n        <div class=\"switch-row\">\n          <div>\n            <strong>Reduce Motion</strong>\n            <div class=\"surface-desc\">Minimize pulsing orb and slide transitions.</div>\n          </div>\n          <label class=\"switch\">\n            <input type=\"checkbox\" id=\"setReduceMotion\" />\n            <span class=\"switch-slider\"></span>\n          </label>\n        </div>\n      </section>\n\n      <!-- Voice Commandant -->\n      <section class=\"surface\" id=\"sec-voice\">\n        <h2 class=\"surface-title\">Voice Commandant</h2>\n        <p class=\"surface-desc\" style=\"margin-bottom:12px;\">Customize speech recognition language and text-to-speech playback.</p>\n\n        <div class=\"switch-row\">\n          <div>\n            <strong>Speak Replies Aloud</strong>\n            <div class=\"surface-desc\">Automatically read assistant responses and risk summaries.</div>\n          </div>\n          <label class=\"switch\">\n            <input type=\"checkbox\" id=\"setAutoSpeak\" />\n            <span class=\"switch-slider\"></span>\n          </label>\n        </div>\n\n        <div class=\"switch-row\">\n          <div>\n            <strong>Recognition Language</strong>\n            <div class=\"surface-desc\">Used by Web Speech API when listening.</div>\n          </div>\n          <select class=\"select\" id=\"setVoiceLang\" style=\"width:190px;\">\n            <option value=\"en-IN\">English (India)</option>\n            <option value=\"en-US\">English (US)</option>\n            <option value=\"en-GB\">English (UK)</option>\n            <option value=\"te-IN\">Telugu (India)</option>\n            <option value=\"hi-IN\">Hindi (India)</option>\n          </select>\n        </div>\n\n        <div class=\"switch-row\">\n          <div>\n            <strong>Voice Selection</strong>\n            <div class=\"surface-desc\">Browser-installed speech synthesis voices.</div>\n          </div>\n          <select class=\"select\" id=\"setVoiceName\" style=\"width:220px;\">\n            <option value=\"\">System Default Voice</option>\n          </select>\n        </div>\n\n        <div class=\"form-grid\" style=\"margin-top:14px;\">\n          <div class=\"field\">\n            <label for=\"setVoiceRate\">Speaking Rate <span class=\"field-hint\" id=\"voiceRateVal\">1.0x</span></label>\n            <input id=\"setVoiceRate\" type=\"range\" min=\"0.7\" max=\"1.4\" step=\"0.05\" value=\"1\" style=\"accent-color:var(--accent);\" />\n          </div>\n          <div class=\"field\">\n            <label for=\"setVoicePitch\">Speaking Pitch <span class=\"field-hint\" id=\"voicePitchVal\">1.0</span></label>\n            <input id=\"setVoicePitch\" type=\"range\" min=\"0.7\" max=\"1.3\" step=\"0.05\" value=\"1\" style=\"accent-color:var(--accent);\" />\n          </div>\n        </div>\n        <div style=\"margin-top:14px;\">\n          <button class=\"btn btn-secondary btn-sm\" id=\"testVoiceBtn\" type=\"button\">Test Voice Playback</button>\n        </div>\n      </section>\n\n      <!-- Health Units & Thresholds -->\n      <section class=\"surface\" id=\"sec-health\">\n        <h2 class=\"surface-title\">Health Units &amp; Risk Threshold</h2>\n        <p class=\"surface-desc\" style=\"margin-bottom:12px;\">Match regional units and choose how aggressively Nova flags medium/high risk.</p>\n\n        <div class=\"switch-row\">\n          <div>\n            <strong>Blood Sugar Unit</strong>\n            <div class=\"surface-desc\">mg/dL (India / US) or mmol/L (UK / Canada).</div>\n          </div>\n          <select class=\"select\" id=\"setSugarUnit\" style=\"width:160px;\">\n            <option value=\"mg/dL\">mg/dL</option>\n            <option value=\"mmol/L\">mmol/L</option>\n          </select>\n        </div>\n\n        <div class=\"switch-row\">\n          <div>\n            <strong>Safety Threshold Preset</strong>\n            <div class=\"surface-desc\">High Recall minimizes missed high-risk cases (recommended for health).</div>\n          </div>\n          <select class=\"select\" id=\"setThreshold\" style=\"width:210px;\">\n            <option value=\"recall\">High Recall Safety (0.38)</option>\n            <option value=\"balanced\">Balanced (0.50)</option>\n            <option value=\"precision\">High Precision (0.64)</option>\n          </select>\n        </div>\n      </section>\n\n      <!-- AI Sharing Defaults -->\n      <section class=\"surface\" id=\"sec-share\">\n        <h2 class=\"surface-title\">AI Assistant Sharing Defaults</h2>\n        <p class=\"surface-desc\" style=\"margin-bottom:12px;\">Control default redaction and prompt formatting when sharing results.</p>\n\n        <div class=\"switch-row\">\n          <div>\n            <strong>Default AI Assistant</strong>\n            <div class=\"surface-desc\">Highlighted across quick-share actions.</div>\n          </div>\n          <select class=\"select\" id=\"setDefaultAI\" style=\"width:160px;\">\n            <option value=\"chatgpt\">ChatGPT</option>\n            <option value=\"claude\">Claude</option>\n            <option value=\"gemini\">Gemini</option>\n            <option value=\"perplexity\">Perplexity</option>\n          </select>\n        </div>\n\n        <div class=\"switch-row\">\n          <div>\n            <strong>Always Redact Personal Identifiers</strong>\n            <div class=\"surface-desc\">Strip display name and email before generating AI prompts.</div>\n          </div>\n          <label class=\"switch\">\n            <input type=\"checkbox\" id=\"setRedactPersonal\" />\n            <span class=\"switch-slider\"></span>\n          </label>\n        </div>\n\n        <div class=\"switch-row\">\n          <div>\n            <strong>Always Include Medical Disclaimer</strong>\n            <div class=\"surface-desc\">Keeps &ldquo;not a diagnosis&rdquo; context inside exported prompts.</div>\n          </div>\n          <label class=\"switch\">\n            <input type=\"checkbox\" id=\"setIncludeDisclaimer\" />\n            <span class=\"switch-slider\"></span>\n          </label>\n        </div>\n      </section>\n\n      <!-- Privacy & Data -->\n      <section class=\"surface\" id=\"sec-privacy\">\n        <h2 class=\"surface-title\">Privacy &amp; Local Data</h2>\n        <p class=\"surface-desc\" style=\"margin-bottom:12px;\">All risk estimates, check history, and optional demo accounts stay strictly inside this browser.</p>\n\n        <div class=\"switch-row\">\n          <div>\n            <strong>Auto-Save Check History</strong>\n            <div class=\"surface-desc\">Record completed assessments in your local history list.</div>\n          </div>\n          <label class=\"switch\">\n            <input type=\"checkbox\" id=\"setAutoSave\" />\n            <span class=\"switch-slider\"></span>\n          </label>\n        </div>\n\n        <div style=\"display:flex;gap:10px;flex-wrap:wrap;margin-top:16px;\">\n          <button class=\"btn btn-secondary btn-sm\" id=\"setExportAllBtn\" type=\"button\">Export All Local Data (.json)</button>\n          <button class=\"btn btn-secondary btn-sm\" id=\"setResetPrefsBtn\" type=\"button\">Reset Preferences</button>\n          <button class=\"btn btn-danger btn-sm\" id=\"setWipeAllBtn\" type=\"button\">Wipe All Local Data</button>\n        </div>\n      </section>\n    </main>\n  </div>\n\n  <div class=\"toast-container\" id=\"toastContainer\" aria-live=\"polite\"></div>\n\n  <script>\n/* Nova Local Storage, Settings, Auth & Cross-Tab Sync */\n(function (global) {\n  'use strict';\n\n  const KEYS = {\n    settings: 'nova_settings_v1',\n    history: 'nova_history_v1',\n    latest: 'nova_latest_v1',\n    users: 'nova_users_v1',\n    session: 'nova_session_v1',\n    voiceLog: 'nova_voice_log_v1'\n  };\n\n  const DEFAULT_SETTINGS = {\n    theme: 'light', // 'light' | 'dark' | 'system'\n    density: 'comfortable', // 'comfortable' | 'compact'\n    reduceMotion: false,\n    autoSpeak: true,\n    voiceLang: 'en-IN',\n    voiceRate: 1.0,\n    voicePitch: 1.0,\n    voiceName: '',\n    sugarUnit: 'mg/dL', // 'mg/dL' | 'mmol/L'\n    bodyUnit: 'metric', // 'metric' | 'imperial'\n    thresholdPreset: 'recall', // 'recall' (0.38) | 'balanced' (0.50) | 'precision' (0.64)\n    defaultAI: 'chatgpt', // 'chatgpt' | 'claude' | 'gemini' | 'perplexity'\n    defaultTemplate: 'quick',\n    redactPersonal: true,\n    includeDisclaimer: true,\n    autoSaveHistory: true\n  };\n\n  function safeParse(raw, fallback) {\n    try {\n      return raw ? JSON.parse(raw) : fallback;\n    } catch {\n      return fallback;\n    }\n  }\n\n  function getSettings() {\n    const saved = safeParse(localStorage.getItem(KEYS.settings), {});\n    return { ...DEFAULT_SETTINGS, ...saved };\n  }\n\n  function saveSettings(partial) {\n    const next = { ...getSettings(), ...partial };\n    localStorage.setItem(KEYS.settings, JSON.stringify(next));\n    applyThemeAndPrefs(next);\n    return next;\n  }\n\n  function resolveTheme(themePref) {\n    if (themePref === 'system') {\n      return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches\n        ? 'dark'\n        : 'light';\n    }\n    return themePref === 'dark' ? 'dark' : 'light';\n  }\n\n  function applyThemeAndPrefs(settings = getSettings()) {\n    const resolved = resolveTheme(settings.theme);\n    document.documentElement.setAttribute('data-theme', resolved);\n    document.documentElement.setAttribute('data-density', settings.density || 'comfortable');\n    document.documentElement.setAttribute('data-reduce-motion', String(Boolean(settings.reduceMotion)));\n    return resolved;\n  }\n\n  function getThresholdValue(preset = getSettings().thresholdPreset) {\n    if (preset === 'recall') return 0.38;\n    if (preset === 'precision') return 0.64;\n    return 0.50;\n  }\n\n  // History\n  function getHistory() {\n    const arr = safeParse(localStorage.getItem(KEYS.history), []);\n    return Array.isArray(arr) ? arr : [];\n  }\n\n  function addHistoryEntry(entry) {\n    const item = {\n      id: 'chk_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),\n      timestamp: new Date().toISOString(),\n      ...entry\n    };\n    localStorage.setItem(KEYS.latest, JSON.stringify(item));\n    if (getSettings().autoSaveHistory) {\n      const list = [item, ...getHistory()].slice(0, 60);\n      localStorage.setItem(KEYS.history, JSON.stringify(list));\n    }\n    return item;\n  }\n\n  function deleteHistoryEntry(id) {\n    const next = getHistory().filter((item) => item.id !== id);\n    localStorage.setItem(KEYS.history, JSON.stringify(next));\n    return next;\n  }\n\n  function clearHistory() {\n    localStorage.setItem(KEYS.history, JSON.stringify([]));\n  }\n\n  function getLatestResult() {\n    return safeParse(localStorage.getItem(KEYS.latest), null);\n  }\n\n  function getLatestByType(type) {\n    return getHistory().find((h) => h.type === type) || (getLatestResult()?.type === type ? getLatestResult() : null);\n  }\n\n  // Voice log\n  function getVoiceLog() {\n    const arr = safeParse(localStorage.getItem(KEYS.voiceLog), []);\n    return Array.isArray(arr) ? arr : [];\n  }\n\n  function saveVoiceLog(entries) {\n    localStorage.setItem(KEYS.voiceLog, JSON.stringify(entries.slice(0, 30)));\n  }\n\n  // Local-only Auth (Web Crypto SHA-256 hashing; zero external network requests)\n  async function hashPassword(password, salt) {\n    const data = new TextEncoder().encode(salt + ':' + password);\n    if (window.crypto && window.crypto.subtle) {\n      const buf = await window.crypto.subtle.digest('SHA-256', data);\n      return Array.from(new Uint8Array(buf))\n        .map((b) => b.toString(16).padStart(2, '0'))\n        .join('');\n    }\n    // Lightweight deterministic fallback if subtle is unavailable on insecure contexts\n    let h = 2166136261;\n    for (let i = 0; i < data.length; i++) {\n      h ^= data[i];\n      h = Math.imul(h, 16777619);\n    }\n    return (h >>> 0).toString(16).padStart(8, '0');\n  }\n\n  function getUsers() {\n    const arr = safeParse(localStorage.getItem(KEYS.users), []);\n    return Array.isArray(arr) ? arr : [];\n  }\n\n  function saveUsers(users) {\n    localStorage.setItem(KEYS.users, JSON.stringify(users));\n  }\n\n  async function ensureDemoUser() {\n    const users = getUsers();\n    const demoEmail = 'demo@nova.local';\n    if (!users.some((u) => u.email === demoEmail)) {\n      const salt = 'cp_demo_salt_2026';\n      const pwHash = await hashPassword('Nova2026!', salt);\n      users.push({\n        id: 'usr_demo',\n        name: 'Aarav Demo',\n        email: demoEmail,\n        salt,\n        pwHash,\n        createdAt: new Date().toISOString(),\n        profile: { age: 34, heightCm: 172, weightKg: 71, familyHistory: false }\n      });\n      saveUsers(users);\n    }\n  }\n\n  function getCurrentUser() {\n    const session = safeParse(localStorage.getItem(KEYS.session), null);\n    if (!session || !session.userId) return null;\n    return getUsers().find((u) => u.id === session.userId) || null;\n  }\n\n  async function signup({ name, email, password, age }) {\n    const cleanEmail = String(email || '').trim().toLowerCase();\n    const cleanName = String(name || '').trim();\n    if (!cleanName || cleanName.length < 2) {\n      throw new Error('Please enter your full name (at least 2 characters).');\n    }\n    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(cleanEmail)) {\n      throw new Error('Please enter a valid email address.');\n    }\n    if (!password || password.length < 6) {\n      throw new Error('Password must be at least 6 characters.');\n    }\n    const users = getUsers();\n    if (users.some((u) => u.email === cleanEmail)) {\n      throw new Error('An account with this email already exists on this device.');\n    }\n    const salt = Math.random().toString(36).slice(2) + Date.now().toString(36);\n    const pwHash = await hashPassword(password, salt);\n    const parsedAge = Number(age);\n    const user = {\n      id: 'usr_' + Date.now(),\n      name: cleanName,\n      email: cleanEmail,\n      salt,\n      pwHash,\n      createdAt: new Date().toISOString(),\n      profile: {\n        age: Number.isFinite(parsedAge) && parsedAge >= 1 && parsedAge <= 120 ? parsedAge : 32,\n        heightCm: 170,\n        weightKg: 68,\n        familyHistory: false\n      }\n    };\n    users.push(user);\n    saveUsers(users);\n    localStorage.setItem(KEYS.session, JSON.stringify({ userId: user.id, remember: true, at: Date.now() }));\n    return user;\n  }\n\n  async function login({ email, password, remember = true }) {\n    await ensureDemoUser();\n    const cleanEmail = String(email || '').trim().toLowerCase();\n    if (!cleanEmail || !password) {\n      throw new Error('Please enter both email and password.');\n    }\n    const user = getUsers().find((u) => u.email === cleanEmail);\n    if (!user) {\n      throw new Error('No local account found for that email. Try signing up or use the Demo Account.');\n    }\n    const attempt = await hashPassword(password, user.salt);\n    if (attempt !== user.pwHash) {\n      throw new Error('Incorrect password. Please try again.');\n    }\n    localStorage.setItem(KEYS.session, JSON.stringify({ userId: user.id, remember, at: Date.now() }));\n    return user;\n  }\n\n  function logout() {\n    localStorage.removeItem(KEYS.session);\n  }\n\n  function updateUserProfile(updates) {\n    const current = getCurrentUser();\n    if (!current) throw new Error('Not signed in.');\n    const users = getUsers().map((u) => {\n      if (u.id !== current.id) return u;\n      return {\n        ...u,\n        name: updates.name !== undefined ? String(updates.name).trim() || u.name : u.name,\n        profile: { ...u.profile, ...(updates.profile || {}) }\n      };\n    });\n    saveUsers(users);\n    return getCurrentUser();\n  }\n\n  function deleteCurrentUser() {\n    const current = getCurrentUser();\n    if (!current) return;\n    const users = getUsers().filter((u) => u.id !== current.id);\n    saveUsers(users);\n    logout();\n  }\n\n  function exportAllData() {\n    const user = getCurrentUser();\n    return {\n      exportedAt: new Date().toISOString(),\n      app: 'Nova \u2014 IGNITE 2026 Problem Statement 2',\n      disclaimer: 'Local demo data only. Not a medical diagnosis.',\n      settings: getSettings(),\n      latestResult: getLatestResult(),\n      history: getHistory(),\n      account: user\n        ? { name: user.name, email: user.email, createdAt: user.createdAt, profile: user.profile }\n        : null\n    };\n  }\n\n  function wipeAllData() {\n    Object.values(KEYS).forEach((k) => localStorage.removeItem(k));\n    applyThemeAndPrefs(DEFAULT_SETTINGS);\n  }\n\n  // Apply immediately\n  applyThemeAndPrefs();\n\n  global.CPStorage = {\n    KEYS,\n    DEFAULT_SETTINGS,\n    getSettings,\n    saveSettings,\n    resolveTheme,\n    applyThemeAndPrefs,\n    getThresholdValue,\n    getHistory,\n    addHistoryEntry,\n    deleteHistoryEntry,\n    clearHistory,\n    getLatestResult,\n    getLatestByType,\n    getVoiceLog,\n    saveVoiceLog,\n    ensureDemoUser,\n    getCurrentUser,\n    signup,\n    login,\n    logout,\n    updateUserProfile,\n    deleteCurrentUser,\n    exportAllData,\n    wipeAllData\n  };\n})(window);\n\n/* Nova Voice Commandant \u2014 Web Speech API + Natural Language Command Parser */\n(function (global) {\n  'use strict';\n\n  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;\n  let activeRecognition = null;\n\n  function isRecognitionSupported() {\n    return Boolean(SpeechRec);\n  }\n\n  function isSynthesisSupported() {\n    return 'speechSynthesis' in window;\n  }\n\n  function getVoices() {\n    if (!isSynthesisSupported()) return [];\n    return window.speechSynthesis.getVoices() || [];\n  }\n\n  function speak(text, options = {}) {\n    if (!isSynthesisSupported()) return false;\n    const settings = global.CPStorage.getSettings();\n    if (!options.force && !settings.autoSpeak) return false;\n    try {\n      window.speechSynthesis.cancel();\n      const utter = new SpeechSynthesisUtterance(text);\n      utter.rate = Number(settings.voiceRate) || 1.0;\n      utter.pitch = Number(settings.voicePitch) || 1.0;\n      utter.lang = settings.voiceLang || 'en-IN';\n      if (settings.voiceName) {\n        const match = getVoices().find((v) => v.name === settings.voiceName);\n        if (match) utter.voice = match;\n      }\n      if (options.onStart) utter.onstart = options.onStart;\n      if (options.onEnd) utter.onend = options.onEnd;\n      if (options.onError) utter.onerror = options.onError;\n      window.speechSynthesis.speak(utter);\n      return true;\n    } catch {\n      return false;\n    }\n  }\n\n  function stopSpeaking() {\n    if (isSynthesisSupported()) {\n      try { window.speechSynthesis.cancel(); } catch {}\n    }\n  }\n\n  function startListening({ lang, onResult, onInterim, onStart, onEnd, onError }) {\n    if (!SpeechRec) {\n      if (onError) onError('Microphone speech recognition is not supported in this browser. Use the command input box or quick voice chips below.');\n      return null;\n    }\n    stopListening();\n    const rec = new SpeechRec();\n    rec.lang = lang || global.CPStorage.getSettings().voiceLang || 'en-IN';\n    rec.interimResults = true;\n    rec.continuous = false;\n    rec.maxAlternatives = 1;\n\n    let finalTranscript = '';\n    rec.onstart = () => { if (onStart) onStart(); };\n    rec.onresult = (event) => {\n      let interim = '';\n      for (let i = event.resultIndex; i < event.results.length; i++) {\n        const chunk = event.results[i][0].transcript;\n        if (event.results[i].isFinal) finalTranscript += chunk + ' ';\n        else interim += chunk;\n      }\n      if (interim && onInterim) onInterim(interim.trim());\n      if (finalTranscript.trim() && onResult) {\n        const txt = finalTranscript.trim();\n        finalTranscript = '';\n        onResult(txt);\n      }\n    };\n    rec.onerror = (ev) => {\n      const msg = ev.error === 'not-allowed'\n        ? 'Microphone access was blocked. Allow microphone permission or type your command below.'\n        : ev.error === 'no-speech'\n        ? 'No speech detected. Try again or click a quick command chip.'\n        : `Voice recognition error (${ev.error}). You can still type commands below.`;\n      if (onError) onError(msg);\n    };\n    rec.onend = () => {\n      activeRecognition = null;\n      if (onEnd) onEnd();\n    };\n    activeRecognition = rec;\n    try {\n      rec.start();\n    } catch (e) {\n      if (onError) onError('Unable to start microphone right now. Please type or pick a command.');\n      return null;\n    }\n    return rec;\n  }\n\n  function stopListening() {\n    if (activeRecognition) {\n      try { activeRecognition.stop(); } catch {}\n      activeRecognition = null;\n    }\n  }\n\n  // Extract clinical parameters from natural language voice commands\n  function parseCommand(rawText) {\n    const text = String(rawText || '').trim();\n    const lower = text.toLowerCase();\n\n    // Theme switching\n    if (/\\b(dark mode|dark theme|night mode|switch to dark|turn on dark)\\b/.test(lower)) {\n      return { intent: 'theme', theme: 'dark', reply: 'Switched Nova to dark mode for comfortable low-light viewing.' };\n    }\n    if (/\\b(light mode|light theme|day mode|switch to light|turn on light)\\b/.test(lower)) {\n      return { intent: 'theme', theme: 'light', reply: 'Switched Nova to light mode.' };\n    }\n\n    // Read aloud\n    if (/\\b(read|speak|repeat).*(result|risk|report|summary|aloud)\\b/.test(lower)) {\n      return { intent: 'read_latest', reply: 'Reading your latest health risk estimate aloud.' };\n    }\n\n    // Share with AI assistant\n    if (/\\b(share|export|send).*(ai|assistant|chatgpt|claude|gemini|perplexity|report|doctor)\\b/.test(lower)) {\n      let targetAI = null;\n      if (lower.includes('chatgpt')) targetAI = 'chatgpt';\n      else if (lower.includes('claude')) targetAI = 'claude';\n      else if (lower.includes('gemini')) targetAI = 'gemini';\n      else if (lower.includes('perplexity')) targetAI = 'perplexity';\n      return {\n        intent: 'share_ai',\n        targetAI,\n        reply: targetAI\n          ? `Opening the Share with AI Hub formatted for ${targetAI.toUpperCase()} with privacy redaction enabled.`\n          : 'Opening the Share with AI Assistant Hub so you can review, redact, copy, or download your structured summary.'\n      };\n    }\n\n    // Settings (separate tab)\n    if (/\\b(open|go to|show)\\s*(settings|preferences|voice settings)\\b/.test(lower)) {\n      return { intent: 'open_settings', reply: 'Opening Nova Settings in a dedicated tab.' };\n    }\n\n    // Navigation intents\n    if (/\\b(open|go to|show)\\s*(account|login|log in|sign in|signup|sign up|profile)\\b/.test(lower)) {\n      return { intent: 'navigate', view: 'account', reply: 'Opening the Account page. Remember, login is optional \u2014 all health checks work as a guest.' };\n    }\n    if (/\\b(open|go to|show)\\s*(history|past checks|records|saved)\\b/.test(lower)) {\n      return { intent: 'navigate', view: 'history', reply: 'Opening your saved local Check History.' };\n    }\n    if (/\\b(model|metrics|recall|precision|accuracy|confusion matrix|dataset)\\b/.test(lower)) {\n      return { intent: 'navigate', view: 'metrics', reply: 'Opening Model Metrics & Transparency. Recall is highlighted because missing a high-risk patient is worse than a false alarm.' };\n    }\n    if (/\\b(emergency|red flag|urgent|ambulance|108|112)\\b/.test(lower)) {\n      return { intent: 'navigate', view: 'check-emergency', reply: 'Opening the Emergency Red-Flag guide immediately. If you have chest pain or severe trouble breathing, call 108 or 112 right away.' };\n    }\n    if (/\\b(bmi|body mass|weight check|metabolic)\\b/.test(lower) && !/\\b(sugar|glucose|diabetes)\\b/.test(lower)) {\n      return { intent: 'navigate', view: 'check-bmi', reply: 'Opening the BMI & Metabolic calculator in the health workspace.' };\n    }\n    if (/\\b(symptom|triage)\\b/.test(lower) && !/\\b(sugar|glucose|diabetes|heart|cardio)\\b/.test(lower) && !/add symptom/.test(lower)) {\n      return { intent: 'navigate', view: 'check-triage', reply: 'Opening the Symptom Triage checker.' };\n    }\n\n    // When to see a doctor Q&A\n    if (/\\b(when should i see a doctor|see a doctor|should i visit|is this serious)\\b/.test(lower)) {\n      return {\n        intent: 'qa_doctor',\n        reply: 'As a rule of thumb: if your risk estimate is High, blood sugar is over 250 or under 70 mg/dL, blood pressure is 140/90 or higher repeatedly (or 180/120 once), or you have chest pain or shortness of breath, please see a doctor promptly. Nova provides a risk estimate only, not a diagnosis.'\n      };\n    }\n\n    // Clear / reset\n    if (/\\b(clear|reset)\\s*(all|inputs|form|log)\\b/.test(lower)) {\n      return { intent: 'clear', target: lower.includes('log') ? 'log' : 'inputs', reply: 'Cleared as requested.' };\n    }\n\n    // Extract clinical numbers!\n    const extracted = {};\n    const ageMatch = lower.match(/(?:age|i am|i'm|aged)\\s*(?:is|of)?\\s*(\\d{1,3})\\b/) || lower.match(/\\b(\\d{1,3})\\s*(?:years?\\s*old|yrs?)\\b/);\n    if (ageMatch) extracted.age = Number(ageMatch[1]);\n\n    const sugarMatch = lower.match(/(?:sugar|glucose|blood sugar|fbs|rbs)\\s*(?:level|is|of|at)?\\s*(\\d{2,3}(?:\\.\\d)?)\\b/);\n    if (sugarMatch) extracted.sugar = Number(sugarMatch[1]);\n\n    const bpMatch = lower.match(/(?:bp|blood pressure)\\s*(?:is|of|at)?\\s*(\\d{2,3})\\s*(?:\\/|over|by)\\s*(\\d{2,3})\\b/);\n    if (bpMatch) {\n      extracted.systolic = Number(bpMatch[1]);\n      extracted.diastolic = Number(bpMatch[2]);\n    }\n\n    const bmiMatch = lower.match(/(?:bmi)\\s*(?:is|of|at)?\\s*(\\d{2}(?:\\.\\d)?)\\b/);\n    if (bmiMatch) extracted.bmi = Number(bmiMatch[1]);\n\n    const cholMatch = lower.match(/(?:cholesterol|chol)\\s*(?:is|of|at)?\\s*(\\d{2,3})\\b/);\n    if (cholMatch) extracted.cholesterol = Number(cholMatch[1]);\n\n    const hrMatch = lower.match(/(?:heart rate|pulse|hr)\\s*(?:is|of|at)?\\s*(\\d{2,3})\\b/);\n    if (hrMatch) extracted.heartRate = Number(hrMatch[1]);\n\n    // Extract symptoms\n    const symptomMap = [\n      { keys: ['thirst', 'thirsty'], id: 'thirst', label: 'Frequent thirst' },\n      { keys: ['urination', 'peeing', 'pee often'], id: 'urination', label: 'Frequent urination' },\n      { keys: ['fatigue', 'tired', 'exhausted', 'weak'], id: 'fatigue', label: 'Unusual fatigue' },\n      { keys: ['blurred', 'blurry vision', 'blur'], id: 'blurred', label: 'Blurred vision' },\n      { keys: ['wound', 'slow healing'], id: 'slow_heal', label: 'Slow-healing wounds' },\n      { keys: ['tingling', 'numb'], id: 'tingling', label: 'Tingling hands/feet' },\n      { keys: ['chest pain', 'chest tight', 'tightness'], id: 'chest_tight', label: 'Chest tightness' },\n      { keys: ['short of breath', 'shortness of breath', 'breathless'], id: 'short_breath', label: 'Shortness of breath' },\n      { keys: ['dizzy', 'dizziness', 'lightheaded'], id: 'dizziness', label: 'Dizziness' },\n      { keys: ['arm pain', 'jaw pain'], id: 'jaw_arm', label: 'Arm or jaw discomfort' }\n    ];\n\n    const foundSymptoms = [];\n    symptomMap.forEach((s) => {\n      if (s.keys.some((k) => lower.includes(k))) {\n        foundSymptoms.push(s);\n      }\n    });\n    if (foundSymptoms.length) {\n      extracted.symptoms = foundSymptoms.map((s) => s.id);\n      extracted.symptomLabels = foundSymptoms.map((s) => s.label);\n    }\n\n    if (/\\bfamily history\\b/.test(lower)) extracted.familyHistory = true;\n    if (/\\b(smoker|smoke|smoking)\\b/.test(lower)) extracted.smoker = true;\n\n    const hasNumbers = Object.keys(extracted).some((k) => ['age', 'sugar', 'systolic', 'bmi', 'cholesterol', 'heartRate'].includes(k));\n\n    // Decide which health check to trigger\n    if (lower.includes('heart') || lower.includes('cardio') || extracted.cholesterol || extracted.symptoms?.includes('chest_tight') || extracted.symptoms?.includes('jaw_arm')) {\n      if (hasNumbers || foundSymptoms.length) {\n        return { intent: 'run_heart', extracted, reply: 'Updated Heart & Cardio check from your voice command and calculated your risk estimate.' };\n      }\n      return { intent: 'navigate', view: 'check-heart', reply: 'Opening Heart & Cardio Risk Check.' };\n    }\n\n    if (lower.includes('bp') || lower.includes('blood pressure')) {\n      if (extracted.systolic && extracted.diastolic && !extracted.sugar && !lower.includes('diabetes')) {\n        return { intent: 'run_bp', extracted, reply: `Checking blood pressure stage for ${extracted.systolic}/${extracted.diastolic} mmHg.` };\n      }\n      if (!hasNumbers) {\n        return { intent: 'navigate', view: 'check-bp', reply: 'Opening the Blood Pressure Staging Check.' };\n      }\n    }\n\n    if (lower.includes('diabetes') || lower.includes('sugar') || lower.includes('glucose') || hasNumbers) {\n      return {\n        intent: 'run_diabetes',\n        extracted,\n        reply: 'Running Diabetes Risk Check with the details from your voice command.'\n      };\n    }\n\n    if (foundSymptoms.length) {\n      return {\n        intent: 'add_symptoms',\n        extracted,\n        reply: `Added symptom(s): ${extracted.symptomLabels.join(', ')}. Updating your risk assessment and triage view.`\n      };\n    }\n\n    return {\n      intent: 'unknown',\n      reply: 'I did not catch a specific health command. Try saying: \"Check diabetes risk, age 54, sugar 195, BP 146 over 92\", \"Open heart check\", \"Switch to dark mode\", or \"Share report with AI\".'\n    };\n  }\n\n  global.CPVoice = {\n    isRecognitionSupported,\n    isSynthesisSupported,\n    getVoices,\n    speak,\n    stopSpeaking,\n    startListening,\n    stopListening,\n    parseCommand\n  };\n})(window);\n\n/* Nova \u2014 Share with AI Assistant Hub (7 Templates, Redaction, Deep Links, Exports) */\n(function (global) {\n  'use strict';\n\n  const TEMPLATES = [\n    { id: 'quick', label: 'Quick Summary', desc: 'Concise overview for instant AI Q&A' },\n    { id: 'doctor', label: 'Doctor Visit Prep', desc: 'Agenda, vitals summary & key questions' },\n    { id: 'json', label: 'Clinical JSON', desc: 'Structured FHIR-inspired data bundle' },\n    { id: 'lifestyle', label: 'Lifestyle & Diet Plan', desc: 'Request a practical 7-day plan' },\n    { id: 'questions', label: 'Smart Questions List', desc: 'Tailored follow-up questions to ask a doctor' },\n    { id: 'caregiver', label: 'Caregiver Brief', desc: 'Plain-language summary for family' },\n    { id: 'second_opinion', label: 'Differential & Next Steps', desc: 'Explore safe lab tests to ask about' }\n  ];\n\n  const FOLLOWUP_CHIPS = [\n    'Which lab tests should I ask my doctor to order?',\n    'Create a gentle 7-day low-glycemic meal and walking plan.',\n    'Explain what each of my risk factors means in plain language.',\n    'What warning signs mean I should seek urgent care immediately?',\n    'Suggest practical ways to track these numbers over the next 30 days.'\n  ];\n\n  const AI_TARGETS = {\n    chatgpt: { name: 'ChatGPT', url: (p) => `https://chatgpt.com/?q=${encodeURIComponent(p)}` },\n    claude: { name: 'Claude', url: (p) => `https://claude.ai/new?q=${encodeURIComponent(p)}` },\n    gemini: { name: 'Gemini', url: (p) => `https://gemini.google.com/app?q=${encodeURIComponent(p)}` },\n    perplexity: { name: 'Perplexity', url: (p) => `https://www.perplexity.ai/search?q=${encodeURIComponent(p)}` }\n  };\n\n  function buildPayload(result, options = {}) {\n    const settings = global.CPStorage.getSettings();\n    const user = global.CPStorage.getCurrentUser();\n    const redact = options.redact ?? settings.redactPersonal;\n    const includeDisclaimer = options.includeDisclaimer ?? settings.includeDisclaimer;\n    const includeHistory = options.includeHistory ?? false;\n    const includeModelMeta = options.includeModelMeta ?? true;\n    const followups = Array.isArray(options.followups) ? options.followups : [];\n\n    const activeResult = result || {\n      type: 'general',\n      title: 'General Healthcare Check',\n      label: 'Not yet assessed',\n      pct: 0,\n      explanation: 'No specific assessment has been run yet \u2014 enter vitals or use the Voice Commandant first.',\n      advice: 'Run any health check from the vertical Health Check bar to populate real values.',\n      modelRef: 'Nova Demo Assistant',\n      inputs: {},\n      factors: []\n    };\n\n    const history = includeHistory ? global.CPStorage.getHistory().slice(0, 5) : [];\n\n    return {\n      activeResult,\n      identity: redact\n        ? { patientLabel: 'Anonymous User (Redacted)', email: '[REDACTED]' }\n        : { patientLabel: user ? user.name : 'Guest User', email: user ? user.email : 'local-guest' },\n      redact,\n      includeDisclaimer,\n      includeModelMeta,\n      history,\n      followups\n    };\n  }\n\n  function generatePrompt(templateId, result, options = {}) {\n    const { activeResult: r, identity, redact, includeDisclaimer, includeModelMeta, history, followups } = buildPayload(result, options);\n    const stamp = r.timestamp ? new Date(r.timestamp).toLocaleString() : new Date().toLocaleString();\n\n    if (templateId === 'json') {\n      const jsonObj = {\n        schema: 'nova.ai-share.v1',\n        privacyMode: redact ? 'redacted-anonymous' : 'includes-local-display-name',\n        user: identity.patientLabel,\n        generatedAt: stamp,\n        assessment: {\n          type: r.type,\n          title: r.title,\n          riskLevel: r.level || 'unknown',\n          riskLabel: r.label,\n          estimatedScorePct: r.pct ?? null,\n          modelReference: includeModelMeta ? r.modelRef : undefined,\n          explanation: r.explanation,\n          recommendation: r.advice,\n          urgentAlert: r.urgentNote || null,\n          inputs: r.inputs || {},\n          topFactors: (r.factors || []).slice(0, 5).map((f) => ({ factor: f.key, detail: f.valueText }))\n        },\n        recentHistory: history.length\n          ? history.map((h) => ({ date: h.timestamp, type: h.title, riskLabel: h.label, scorePct: h.pct }))\n          : undefined,\n        requestedFollowups: followups.length ? followups : undefined,\n        medicalDisclaimer: includeDisclaimer\n          ? 'This is an AI-assisted risk estimate generated from a local demo tool using public dataset concepts (Pima Indians Diabetes / UCI Heart Disease), NOT a medical diagnosis. Always consult a qualified physician.'\n          : undefined\n      };\n      return JSON.stringify(jsonObj, null, 2);\n    }\n\n    const inputLines = Object.entries(r.inputs || {})\n      .filter(([, v]) => v !== null && v !== undefined && v !== '')\n      .map(([k, v]) => `- ${k.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase())}: ${Array.isArray(v) ? (v.length ? v.join(', ') : 'None') : v}`)\n      .join('\\n');\n\n    const factorLines = (r.factors || [])\n      .slice(0, 4)\n      .map((f) => `- ${f.key}: ${f.valueText}`)\n      .join('\\n');\n\n    const histLines = history.length\n      ? '\\nRecent Saved Trend:\\n' + history.map((h) => `- ${new Date(h.timestamp).toLocaleDateString()}: ${h.title} \u2192 ${h.label} (${h.pct}%)`).join('\\n')\n      : '';\n\n    const followupBlock = followups.length\n      ? '\\nSpecific Questions I Want You to Answer:\\n' + followups.map((q, i) => `${i + 1}. ${q}`).join('\\n')\n      : '';\n\n    const disclaimerBlock = includeDisclaimer\n      ? '\\n\\nNote: This summary comes from Nova (an educational risk-estimation prototype, not a medical diagnosis). Please clearly flag when professional medical care is needed.'\n      : '';\n\n    const header = `Health Summary (${identity.patientLabel} \u00b7 ${stamp})\\nAssessment: ${r.title}\\nResult: ${r.label}${r.pct ? ` (${r.pct}% estimated risk)` : ''}`;\n\n    switch (templateId) {\n      case 'doctor':\n        return `Please help me prepare a concise, structured sheet for my upcoming doctor's appointment based on these health check numbers.\\n\\n${header}\\n\\nRecorded Inputs:\\n${inputLines || '- None provided'}\\n\\nKey Risk Drivers:\\n${factorLines || '- None'}\\n\\nNova Explanation:\\n${r.explanation}${histLines}\\n\\nPlease output:\\n1. A 3-bullet summary I can read aloud to the doctor\\n2. Recommended lab tests/screenings to ask about\\n3. 5 prioritized questions for the consultation${followupBlock}${disclaimerBlock}`;\n\n      case 'lifestyle':\n        return `Based on the non-diagnostic health risk estimate below, suggest a realistic, beginner-friendly 7-day nutrition, hydration, sleep, and gentle walking plan.\\n\\n${header}\\n\\nInputs:\\n${inputLines || '- None provided'}\\n\\nTop Contributors:\\n${factorLines || '- None'}${histLines}\\n\\nKeep the advice practical, culturally adaptable, and remind me to verify dietary changes with a doctor if I take medications.${followupBlock}${disclaimerBlock}`;\n\n      case 'questions':\n        return `I just ran a screening check with the following result:\\n\\n${header}\\n\\nEntered Metrics:\\n${inputLines || '- None provided'}\\n\\nPlease generate:\\n- 6 clear questions to ask a primary care physician\\n- 3 measurements I should monitor at home before my visit\\n- Clear red-flag symptoms that mean I should seek urgent care instead of waiting${followupBlock}${disclaimerBlock}`;\n\n      case 'caregiver':\n        return `Please rewrite the health risk summary below in warm, simple, reassuring plain language (around an 8th-grade reading level) that I can share with a family member or caregiver.\\n\\n${header}\\n\\nSummary:\\n${r.explanation}\\n\\nNumbers Entered:\\n${inputLines || '- None provided'}${histLines}\\n\\nInclude what to do next and when to visit a clinic.${followupBlock}${disclaimerBlock}`;\n\n      case 'second_opinion':\n        return `Act as an informative health-literacy assistant (not diagnosing). Given this screening output, what common conditions or lifestyle factors could explain these readings, and what clinical tests would a physician typically use to confirm or rule them out?\\n\\n${header}\\n\\nMetrics:\\n${inputLines || '- None provided'}\\n\\nTop Drivers:\\n${factorLines || '- None'}\\n${includeModelMeta ? `\\nModel Note: ${r.modelRef}` : ''}${histLines}${followupBlock}${disclaimerBlock}`;\n\n      case 'quick':\n      default:\n        return `I ran a preliminary health risk estimate using Nova. Please help me understand what these numbers mean in simple words and what safe next steps I should consider.\\n\\n${header}\\n\\nInputs:\\n${inputLines || '- None provided'}\\n\\nTop Factors:\\n${factorLines || '- None'}\\n\\nSummary: ${r.explanation}${histLines}${followupBlock}${disclaimerBlock}`;\n    }\n  }\n\n  function estimateTokens(text) {\n    return Math.max(1, Math.round(String(text || '').length / 4));\n  }\n\n  function downloadFile(filename, content, mime = 'text/plain;charset=utf-8') {\n    const blob = new Blob([content], { type: mime });\n    const url = URL.createObjectURL(blob);\n    const a = document.createElement('a');\n    a.href = url;\n    a.download = filename;\n    document.body.appendChild(a);\n    a.click();\n    setTimeout(() => {\n      document.body.removeChild(a);\n      URL.revokeObjectURL(url);\n    }, 100);\n  }\n\n  function exportHistoryCSV(history) {\n    const cols = ['Date', 'Check Type', 'Risk Level', 'Score %', 'Explanation'];\n    const esc = (s) => `\"${String(s ?? '').replace(/\"/g, '\"\"')}\"`;\n    const rows = (history || []).map((h) => [\n      new Date(h.timestamp).toISOString(),\n      h.title,\n      h.label,\n      h.pct ?? '',\n      h.explanation\n    ].map(esc).join(','));\n    return [cols.join(','), ...rows].join('\\n');\n  }\n\n  async function copyText(text) {\n    if (navigator.clipboard && navigator.clipboard.writeText) {\n      await navigator.clipboard.writeText(text);\n      return true;\n    }\n    const ta = document.createElement('textarea');\n    ta.value = text;\n    ta.style.position = 'fixed';\n    ta.style.opacity = '0';\n    document.body.appendChild(ta);\n    ta.select();\n    const ok = document.execCommand('copy');\n    document.body.removeChild(ta);\n    return ok;\n  }\n\n  async function nativeShare(title, text) {\n    if (navigator.share) {\n      await navigator.share({ title, text });\n      return true;\n    }\n    return false;\n  }\n\n  function openInAI(targetId, promptText) {\n    const target = AI_TARGETS[targetId];\n    if (!target) return null;\n    // Truncate URL safely if very long, and copy full prompt to clipboard too\n    const trimmed = promptText.length > 2600 ? promptText.slice(0, 2600) + '\\n\\n[Full report copied to clipboard]' : promptText;\n    copyText(promptText).catch(() => {});\n    const url = target.url(trimmed);\n    window.open(url, '_blank', 'noopener,noreferrer');\n    return target.name;\n  }\n\n  global.CPShare = {\n    TEMPLATES,\n    FOLLOWUP_CHIPS,\n    AI_TARGETS,\n    generatePrompt,\n    estimateTokens,\n    downloadFile,\n    exportHistoryCSV,\n    copyText,\n    nativeShare,\n    openInAI\n  };\n})(window);\n\n/* Nova Dedicated Settings Tab Controller */\n(function () {\n  'use strict';\n\n  const S = window.CPStorage;\n  const V = window.CPVoice;\n  const SH = window.CPShare;\n\n  function toast(msg) {\n    const wrap = document.getElementById('toastContainer');\n    const el = document.createElement('div');\n    el.className = 'toast';\n    el.textContent = msg;\n    wrap.appendChild(el);\n    setTimeout(() => el.remove(), 2600);\n  }\n\n  function populateVoices() {\n    const sel = document.getElementById('setVoiceName');\n    const current = S.getSettings().voiceName;\n    const voices = V.getVoices();\n    sel.innerHTML = '<option value=\"\">System Default Voice</option>';\n    voices.forEach((v) => {\n      const opt = document.createElement('option');\n      opt.value = v.name;\n      opt.textContent = `${v.name} (${v.lang})`;\n      if (v.name === current) opt.selected = true;\n      sel.appendChild(opt);\n    });\n  }\n\n  function hydrate() {\n    const st = S.getSettings();\n    S.applyThemeAndPrefs(st);\n    document.getElementById('setTheme').value = st.theme;\n    document.getElementById('setDensity').value = st.density;\n    document.getElementById('setReduceMotion').checked = Boolean(st.reduceMotion);\n    document.getElementById('setAutoSpeak').checked = Boolean(st.autoSpeak);\n    document.getElementById('setVoiceLang').value = st.voiceLang;\n    document.getElementById('setVoiceRate').value = st.voiceRate;\n    document.getElementById('voiceRateVal').textContent = `${Number(st.voiceRate).toFixed(2)}x`;\n    document.getElementById('setVoicePitch').value = st.voicePitch;\n    document.getElementById('voicePitchVal').textContent = `${Number(st.voicePitch).toFixed(2)}`;\n    document.getElementById('setSugarUnit').value = st.sugarUnit;\n    document.getElementById('setThreshold').value = st.thresholdPreset;\n    document.getElementById('setDefaultAI').value = st.defaultAI;\n    document.getElementById('setRedactPersonal').checked = Boolean(st.redactPersonal);\n    document.getElementById('setIncludeDisclaimer').checked = Boolean(st.includeDisclaimer);\n    document.getElementById('setAutoSave').checked = Boolean(st.autoSaveHistory);\n    populateVoices();\n  }\n\n  function update(partial, note) {\n    S.saveSettings(partial);\n    const badge = document.getElementById('syncBadge');\n    badge.textContent = 'SAVED & SYNCED';\n    setTimeout(() => { badge.textContent = 'LIVE SYNC'; }, 1200);\n    if (note) toast(note);\n  }\n\n  document.addEventListener('DOMContentLoaded', () => {\n    hydrate();\n    if ('speechSynthesis' in window) {\n      window.speechSynthesis.onvoiceschanged = populateVoices;\n    }\n\n    document.getElementById('setTheme').addEventListener('change', (e) => update({ theme: e.target.value }, `Theme updated to ${e.target.value}.`));\n    document.getElementById('setDensity').addEventListener('change', (e) => update({ density: e.target.value }, 'Density updated.'));\n    document.getElementById('setReduceMotion').addEventListener('change', (e) => update({ reduceMotion: e.target.checked }));\n    document.getElementById('setAutoSpeak').addEventListener('change', (e) => update({ autoSpeak: e.target.checked }));\n    document.getElementById('setVoiceLang').addEventListener('change', (e) => update({ voiceLang: e.target.value }, 'Voice language updated.'));\n    document.getElementById('setVoiceName').addEventListener('change', (e) => update({ voiceName: e.target.value }));\n\n    document.getElementById('setVoiceRate').addEventListener('input', (e) => {\n      document.getElementById('voiceRateVal').textContent = `${Number(e.target.value).toFixed(2)}x`;\n      update({ voiceRate: Number(e.target.value) });\n    });\n    document.getElementById('setVoicePitch').addEventListener('input', (e) => {\n      document.getElementById('voicePitchVal').textContent = `${Number(e.target.value).toFixed(2)}`;\n      update({ voicePitch: Number(e.target.value) });\n    });\n\n    document.getElementById('testVoiceBtn').addEventListener('click', () => {\n      const ok = V.speak('Hello from Nova. Your voice commandant playback settings are active.', { force: true });\n      toast(ok ? 'Playing sample voice...' : 'Speech synthesis is unavailable in this browser.');\n    });\n\n    document.getElementById('setSugarUnit').addEventListener('change', (e) => update({ sugarUnit: e.target.value }, `Sugar unit set to ${e.target.value}.`));\n    document.getElementById('setThreshold').addEventListener('change', (e) => update({ thresholdPreset: e.target.value }, 'Risk threshold preset synced.'));\n    document.getElementById('setDefaultAI').addEventListener('change', (e) => update({ defaultAI: e.target.value }, 'Default AI assistant saved.'));\n    document.getElementById('setRedactPersonal').addEventListener('change', (e) => update({ redactPersonal: e.target.checked }));\n    document.getElementById('setIncludeDisclaimer').addEventListener('change', (e) => update({ includeDisclaimer: e.target.checked }));\n    document.getElementById('setAutoSave').addEventListener('change', (e) => update({ autoSaveHistory: e.target.checked }));\n\n    document.getElementById('setExportAllBtn').addEventListener('click', () => {\n      const json = JSON.stringify(S.exportAllData(), null, 2);\n      SH.downloadFile(`nova-export-${new Date().toISOString().slice(0, 10)}.json`, json, 'application/json');\n      toast('Exported all local Nova data.');\n    });\n\n    document.getElementById('setResetPrefsBtn').addEventListener('click', () => {\n      localStorage.setItem(S.KEYS.settings, JSON.stringify(S.DEFAULT_SETTINGS));\n      hydrate();\n      toast('Preferences reset to defaults.');\n    });\n\n    document.getElementById('setWipeAllBtn').addEventListener('click', () => {\n      if (!confirm('Delete all local history, voice logs, accounts, and settings on this device?')) return;\n      S.wipeAllData();\n      hydrate();\n      toast('All local data wiped.');\n    });\n\n    // Anchor active state\n    document.querySelectorAll('.settings-rail .rail-link').forEach((link) => {\n      link.addEventListener('click', () => {\n        document.querySelectorAll('.settings-rail .rail-link').forEach((l) => l.classList.remove('active'));\n        link.classList.add('active');\n      });\n    });\n\n    // Sync if another tab modifies settings\n    window.addEventListener('storage', (e) => {\n      if (e.key === S.KEYS.settings) hydrate();\n    });\n  });\n})();\n\n<\/script>\n
+<script>
+(function () {
+  const translations = {
+    en:{title:'Create your account',subtitle:'Enter your name to continue.',name:'Full name',placeholder:'Enter your full name',submit:'Create account & continue',error:'Please enter a name with at least 2 characters.'},
+    te:{title:'మీ ఖాతాను సృష్టించండి',subtitle:'కొనసాగించడానికి మీ పేరు నమోదు చేయండి.',name:'పూర్తి పేరు',placeholder:'మీ పూర్తి పేరు నమోదు చేయండి',submit:'ఖాతా సృష్టించి కొనసాగించండి',error:'కనీసం 2 అక్షరాల పేరును నమోదు చేయండి.'},
+    hi:{title:'अपना खाता बनाएँ',subtitle:'आगे बढ़ने के लिए अपना नाम दर्ज करें।',name:'पूरा नाम',placeholder:'अपना पूरा नाम दर्ज करें',submit:'खाता बनाएँ और आगे बढ़ें',error:'कम से कम 2 अक्षरों का नाम दर्ज करें।'},
+    ta:{title:'உங்கள் கணக்கை உருவாக்கவும்',subtitle:'தொடர உங்கள் பெயரை உள்ளிடவும்.',name:'முழுப் பெயர்',placeholder:'உங்கள் முழுப் பெயரை உள்ளிடவும்',submit:'கணக்கை உருவாக்கித் தொடரவும்',error:'குறைந்தது 2 எழுத்துகள் உள்ள பெயரை உள்ளிடவும்.'},
+    kn:{title:'ನಿಮ್ಮ ಖಾತೆಯನ್ನು ರಚಿಸಿ',subtitle:'ಮುಂದುವರಿಯಲು ನಿಮ್ಮ ಹೆಸರನ್ನು ನಮೂದಿಸಿ.',name:'ಪೂರ್ಣ ಹೆಸರು',placeholder:'ನಿಮ್ಮ ಪೂರ್ಣ ಹೆಸರನ್ನು ನಮೂದಿಸಿ',submit:'ಖಾತೆ ರಚಿಸಿ ಮತ್ತು ಮುಂದುವರಿಯಿರಿ',error:'ಕನಿಷ್ಠ 2 ಅಕ್ಷರಗಳ ಹೆಸರನ್ನು ನಮೂದಿಸಿ.'}
+  };
+  const $ = id => document.getElementById(id);
+  let lang = 'en';
+  document.querySelectorAll('[data-nova-lang]').forEach(button => {
+    button.addEventListener('click', () => {
+      lang = button.dataset.novaLang;
+      localStorage.setItem('nova_language', lang);
+      const t = translations[lang];
+      $('novaGateTitle').textContent = t.title;
+      $('novaGateSubtitle').textContent = t.subtitle;
+      $('novaGateNameLabel').textContent = t.name;
+      $('novaGateName').placeholder = t.placeholder;
+      $('novaGateSubmit').textContent = t.submit;
+      $('novaLanguagePanel').classList.add('nova-gate-hidden');
+      $('novaNameForm').classList.remove('nova-gate-hidden');
+      $('novaGateName').focus();
+    });
+  });
+  $('novaGateBack').addEventListener('click', () => {
+    $('novaNameForm').classList.add('nova-gate-hidden');
+    $('novaLanguagePanel').classList.remove('nova-gate-hidden');
+  });
+  $('novaNameForm').addEventListener('submit', event => {
+    event.preventDefault();
+    const name = $('novaGateName').value.trim();
+    if (name.length < 2 || name.length > 80) {
+      $('novaGateError').textContent = translations[lang].error;
+      return;
+    }
+    const profile = {name, language:lang, createdAt:new Date().toISOString()};
+    localStorage.setItem('nova_profile', JSON.stringify(profile));
+    localStorage.setItem('nova_language', lang);
+    $('novaFirstRun').remove();
+    const accountName = $('railAccountName');
+    const accountSub = $('railAccountSub');
+    if (accountName) accountName.textContent = name;
+    if (accountSub) accountSub.textContent = 'Local profile';
+    const avatar = document.querySelector('#nav-account .avatar-circle');
+    if (avatar) { avatar.textContent = name.trim().charAt(0).toUpperCase(); avatar.classList.add('signed-in'); }
+  });
+})();
+</script>
+
+</body>\n</html>\n";
+  function openStandaloneSettings(e) {
+    e.preventDefault();
+    const win = window.open('', '_blank');
+    if (win) {
+      win.document.open();
+      win.document.write(SETTINGS_DOC);
+      win.document.close();
+    } else {
+      const blob = new Blob([SETTINGS_DOC], { type: 'text/html' });
+      const url = URL.createObjectURL(blob);
+      window.open(url, '_blank', 'noopener');
+    }
+  }
+  document.addEventListener('DOMContentLoaded', () => {
+    ['nav-settings-tab', 'topbarSettingsLink'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener('click', openStandaloneSettings);
+    });
+  });
+})();
+
+</script>
+</body>
+</html>

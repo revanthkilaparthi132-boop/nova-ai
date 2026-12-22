@@ -1,0 +1,900 @@
+@media (max-width: 520px) {
+  .voice-hero {
+    padding: 20px 16px;
+  }
+  .factor-row {
+    grid-template-columns: 100px 1fr 40px;
+    font-size: 12px;
+  }
+  .history-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ========== PRINT STYLES (Doctor Visit PDF Export) ========== */
+@media print {
+  .rail-primary,
+  .rail-secondary,
+  .topbar,
+  .toast-container,
+  .result-actions,
+  .drawer-backdrop {
+    display: none !important;
+  }
+  .app-shell {
+    display: block;
+  }
+  .content-wrap {
+    max-width: 100%;
+    padding: 0;
+  }
+  .surface {
+    box-shadow: none;
+    border: 1px solid #cbd5e1;
+    break-inside: avoid;
+  }
+}
+
+
+/* First-run language and name-only account gate */
+.nova-gate { position:fixed; inset:0; z-index:99999; display:flex; align-items:center; justify-content:center; padding:24px; background:var(--bg-canvas,#f3f6f7); }
+.nova-gate-card { width:min(100%,520px); padding:30px; border:1px solid var(--border-subtle,#dde5e9); border-radius:22px; background:var(--bg-surface,#fff); box-shadow:0 18px 55px rgba(16,32,38,.14); }
+.nova-gate h1 { font-size:26px; margin-bottom:8px; }
+.nova-gate p { color:var(--text-secondary,#41555e); margin-bottom:20px; }
+.nova-gate-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.nova-gate button { width:100%; border:1px solid var(--border-strong,#c2d0d6); border-radius:10px; padding:12px 14px; background:var(--bg-surface,#fff); color:var(--text-primary,#102026); font-weight:600; }
+.nova-gate button:hover { border-color:var(--accent,#0f766e); background:var(--accent-soft,#e3f4f2); }
+.nova-gate input { width:100%; border:1px solid var(--border-strong,#c2d0d6); border-radius:10px; padding:13px; margin:8px 0 14px; background:var(--bg-input,#f7fafb); color:var(--text-primary,#102026); }
+.nova-gate .nova-gate-primary { background:var(--accent,#0f766e); color:white; border-color:var(--accent,#0f766e); }
+.nova-gate-error { color:#b91c1c !important; min-height:20px; font-size:13px; margin:0 0 10px !important; }
+.nova-gate-hidden { display:none !important; }
+@media(max-width:520px){.nova-gate-card{padding:22px}.nova-gate-grid{grid-template-columns:1fr}}
+
+</style>
+  <script>
+    // Prevent theme flash before paint
+    (function () {
+      try {
+        var s = JSON.parse(localStorage.getItem('nova_settings_v1') || '{}');
+        var t = s.theme === 'system'
+          ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+          : (s.theme === 'dark' ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme', t);
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+
+  <section class="nova-gate" id="novaFirstRun" aria-label="Nova welcome">
+    <div class="nova-gate-card">
+      <div id="novaLanguagePanel">
+        <h1>Select your language</h1>
+        <p>Choose a language to continue to Nova Healthcare.</p>
+        <div class="nova-gate-grid">
+          <button type="button" data-nova-lang="en">English</button>
+          <button type="button" data-nova-lang="te">తెలుగు</button>
+          <button type="button" data-nova-lang="hi">हिन्दी</button>
+          <button type="button" data-nova-lang="ta">தமிழ்</button>
+          <button type="button" data-nova-lang="kn">ಕನ್ನಡ</button>
+        </div>
+      </div>
+      <form id="novaNameForm" class="nova-gate-hidden">
+        <h1 id="novaGateTitle">Create your account</h1>
+        <p id="novaGateSubtitle">Enter your name to continue.</p>
+        <label for="novaGateName" id="novaGateNameLabel">Full name</label>
+        <input id="novaGateName" name="name" type="text" minlength="2" maxlength="80" autocomplete="name" required />
+        <p class="nova-gate-error" id="novaGateError" role="alert"></p>
+        <button class="nova-gate-primary" id="novaGateSubmit" type="submit">Create account &amp; continue</button>
+        <button type="button" id="novaGateBack" style="margin-top:9px">Back to language selection</button>
+      </form>
+    </div>
+  </section>
+
+  <div class="drawer-backdrop" id="drawerBackdrop" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <!-- ========== VERTICAL BAR 1: PRIMARY MENU BAR ========== -->
+    <aside class="rail-primary" id="railPrimary" aria-label="Primary menu bar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 12h-4l-3 8L9 4l-3 8H2"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">Nova</span>
+          <span class="brand-sub">Voice Health Assistant</span>
+        </div>
+      </div>
+
+      <div class="rail-section-label">Menu</div>
+      <nav class="rail-nav" aria-label="Main navigation">
+        <button class="rail-link active" id="nav-voice" data-view="voice" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+          <span>Voice Commandant</span>
+        </button>
+        <button class="rail-link" id="nav-share" data-view="share" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+          <span>Share with AI</span>
+        </button>
+        <button class="rail-link" id="nav-metrics" data-view="metrics" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+          <span>Model Metrics</span>
+        </button>
+        <button class="rail-link" id="nav-history" data-view="history" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+          <span>Check History</span>
+          <span class="rail-badge" id="historyCountBadge">0</span>
+        </button>
+      </nav>
+
+      <div class="rail-spacer"></div>
+
+      <div class="rail-section-label">Preferences</div>
+      <nav class="rail-nav" aria-label="Settings and account">
+        <!-- Settings genuinely opens as a separate tab! -->
+        <a class="rail-link" id="nav-settings-tab" href="settings.html" target="_blank" rel="noopener" title="Opens Settings in a separate browser tab">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+          <span>Settings</span>
+          <svg class="rail-ext-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+        </a>
+      </nav>
+
+      <div class="rail-divider"></div>
+
+      <!-- Account is intentionally NOT the first preference — guest mode works immediately -->
+      <button class="account-rail-btn" id="nav-account" data-view="account" type="button" aria-label="Account sign in or profile">
+        <div class="avatar-circle" id="railAvatar">G</div>
+        <div class="account-rail-meta">
+          <span class="account-rail-name" id="railAccountName">Guest Mode</span>
+          <span class="account-rail-status" id="railAccountSub">Optional login / signup</span>
+        </div>
+      </button>
+
+      <div class="theme-toggle-row">
+        <div class="theme-segmented" role="group" aria-label="Color theme">
+          <button class="theme-seg-btn active" id="themeLightBtn" type="button" data-set-theme="light">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            Light
+          </button>
+          <button class="theme-seg-btn" id="themeDarkBtn" type="button" data-set-theme="dark">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            Dark
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ========== VERTICAL BAR 2: SEPARATE HEALTH CHECK BAR ========== -->
+    <aside class="rail-secondary" id="railSecondary" aria-label="Health check options bar">
+      <div class="rail-secondary-head">
+        <div>
+          <div class="rail-secondary-title">Health Checks</div>
+          <div class="rail-secondary-sub">Quick vertical access</div>
+        </div>
+      </div>
+
+      <div class="health-rail-list" id="healthCheckRail">
+        <button class="health-check-item" id="hc-diabetes" data-view="check-diabetes" type="button">
+          <div class="hc-top">
+            <span class="hc-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
+            </span>
+            <span class="hc-name">Diabetes Risk</span>
+            <span class="hc-status-dot" id="dot-diabetes" title="Not checked yet"></span>
+          </div>
+          <span class="hc-desc">Blood sugar, BP, BMI &amp; symptoms</span>
+          <span class="hc-last-chip" id="chip-diabetes" hidden></span>
+        </button>
+
+        <button class="health-check-item" id="hc-heart" data-view="check-heart" type="button">
+          <div class="hc-top">
+            <span class="hc-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+            </span>
+            <span class="hc-name">Heart &amp; Cardio</span>
+            <span class="hc-status-dot" id="dot-heart" title="Not checked yet"></span>
+          </div>
+          <span class="hc-desc">Cholesterol, HR, BP &amp; chest signs</span>
+          <span class="hc-last-chip" id="chip-heart" hidden></span>
+        </button>
+
+        <button class="health-check-item" id="hc-bp" data-view="check-bp" type="button">
+          <div class="hc-top">
+            <span class="hc-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            </span>
+            <span class="hc-name">Blood Pressure</span>
+            <span class="hc-status-dot" id="dot-bp" title="Not checked yet"></span>
+          </div>
+          <span class="hc-desc">Systolic / diastolic staging</span>
+          <span class="hc-last-chip" id="chip-bp" hidden></span>
+        </button>
+
+        <button class="health-check-item" id="hc-bmi" data-view="check-bmi" type="button">
+          <div class="hc-top">
+            <span class="hc-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 10a4 4 0 0 1 8 0"/><line x1="12" y1="14" x2="14.5" y2="11"/></svg>
+            </span>
+            <span class="hc-name">BMI &amp; Metabolic</span>
+            <span class="hc-status-dot" id="dot-bmi" title="Not checked yet"></span>
+          </div>
+          <span class="hc-desc">Height, weight &amp; waist guide</span>
+          <span class="hc-last-chip" id="chip-bmi" hidden></span>
+        </button>
+
+        <button class="health-check-item" id="hc-triage" data-view="check-triage" type="button">
+          <div class="hc-top">
+            <span class="hc-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            </span>
+            <span class="hc-name">Symptom Triage</span>
+            <span class="hc-status-dot" id="dot-triage" title="Not checked yet"></span>
+          </div>
+          <span class="hc-desc">Check symptom urgency level</span>
+          <span class="hc-last-chip" id="chip-triage" hidden></span>
+        </button>
+
+        <button class="health-check-item emergency" id="hc-emergency" data-view="check-emergency" type="button">
+          <div class="hc-top">
+            <span class="hc-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            </span>
+            <span class="hc-name">Red-Flag Guide</span>
+          </div>
+          <span class="hc-desc">When to seek urgent care</span>
+        </button>
+      </div>
+
+      <div class="rail-privacy-box">
+        <strong>100% Local Privacy</strong>
+        Public benchmark dataset formulas (Pima &amp; UCI). No real patient records leave your device.
+      </div>
+    </aside>
+
+    <!-- ========== MAIN WORKSPACE ========== -->
+    <div class="main-shell">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="mobile-menu-btn" id="openMenuBtn" type="button" aria-label="Open menu bar">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+            Menu
+          </button>
+          <button class="mobile-menu-btn" id="openHealthBtn" type="button" aria-label="Open health check bar">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 12h-4l-3 8L9 4l-3 8H2"/></svg>
+            Checks
+          </button>
+          <span class="topbar-title" id="topbarTitle">Voice Commandant</span>
+        </div>
+
+        <div class="topbar-right">
+          <span class="disclaimer-pill" title="Nova gives risk estimates, not medical diagnoses">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            Risk estimate only — not a diagnosis
+          </span>
+          <a class="btn btn-secondary btn-sm" id="topbarSettingsLink" href="settings.html" target="_blank" rel="noopener">
+            Settings
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          </a>
+          <button class="btn-icon" id="topbarThemeToggle" type="button" aria-label="Toggle light and dark theme" title="Toggle light / dark mode">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" id="topbarThemeIcon"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="content-wrap">
+        <!-- ========== VIEW: VOICE COMMANDANT (DEFAULT LANDING) ========== -->
+        <section class="view-panel active" id="view-voice" aria-labelledby="voiceHeading">
+          <div class="page-header">
+            <div>
+              <div class="page-eyebrow">IGNITE 2026 · Problem Statement 2</div>
+              <h1 class="page-title" id="voiceHeading">Voice Commandant &amp; Health Assistant</h1>
+              <p class="page-subtitle">Speak or type your symptoms and health numbers. Nova estimates risk level, explains why in plain words, and prepares private reports for any AI assistant — no login required.</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" id="quickOpenDiabetesBtn" type="button">
+              Open Diabetes Form
+            </button>
+          </div>
+
+          <div class="safety-banner" role="note">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <div><strong>Medical Notice:</strong> Nova is an AI-assisted risk estimate tool, <strong>not a doctor</strong> and not a medical diagnosis. If you receive a high-risk estimate or have severe symptoms, please consult a qualified doctor immediately (Emergency in India: <strong>108 / 112</strong>).</div>
+          </div>
+
+          <div class="voice-hero" id="voiceHero">
+            <div class="voice-orb-wrap">
+              <div class="voice-ring"></div>
+              <div class="voice-ring r2"></div>
+              <button class="voice-orb" id="voiceOrbBtn" type="button" aria-label="Start or stop voice command">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+              </button>
+            </div>
+
+            <div class="waveform" aria-hidden="true">
+              <span class="wave-bar"></span><span class="wave-bar"></span><span class="wave-bar"></span>
+              <span class="wave-bar"></span><span class="wave-bar"></span><span class="wave-bar"></span>
+              <span class="wave-bar"></span><span class="wave-bar"></span><span class="wave-bar"></span>
+            </div>
+
+            <div class="voice-status-label" id="voiceStatusLabel">Tap the mic or type a voice command below</div>
+            <div class="voice-live-reply" id="voiceLiveReply">Try: &ldquo;Check my diabetes risk, age 52, sugar 190, BP 145 over 92&rdquo;</div>
+
+            <form class="voice-input-bar" id="voiceCmdForm">
+              <input id="voiceCmdInput" type="text" placeholder="Type or dictate a command (e.g., check diabetes risk, sugar 180, age 48)..." autocomplete="off" />
+              <button class="btn btn-primary btn-sm" id="voiceCmdSendBtn" type="submit">Run Command</button>
+            </form>
+
+            <div class="voice-chips" aria-label="Sample voice commands">
+              <button class="chip" type="button" data-cmd="Check my diabetes risk, age 54, sugar 195, BP 146 over 92 with fatigue and frequent thirst">&ldquo;Diabetes risk, sugar 195, age 54&rdquo;</button>
+              <button class="chip" type="button" data-cmd="Check heart risk, age 58, cholesterol 245, BP 150 over 95, smoker">&ldquo;Heart check, chol 245&rdquo;</button>
+              <button class="chip" type="button" data-cmd="Check blood pressure 118 over 76">&ldquo;BP 118/76&rdquo;</button>
+              <button class="chip" type="button" data-cmd="When should I see a doctor?">&ldquo;When to see a doctor?&rdquo;</button>
+              <button class="chip" type="button" data-cmd="Share my report with AI assistant">&ldquo;Share with AI&rdquo;</button>
+              <button class="chip" type="button" data-cmd="Switch to dark mode">&ldquo;Dark mode&rdquo;</button>
+              <button class="chip" type="button" data-cmd="Show model precision and recall">&ldquo;Model metrics&rdquo;</button>
+            </div>
+
+            <div class="voice-controls-row">
+              <label class="checkbox-row">
+                <input type="checkbox" id="voiceAutoSpeakToggle" checked />
+                Speak replies aloud
+              </label>
+              <span>·</span>
+              <button class="btn btn-ghost btn-sm" id="voiceStopSpeakBtn" type="button">Stop audio</button>
+              <span>·</span>
+              <span id="voiceSupportBadge" class="mono">Checking speech support...</span>
+            </div>
+          </div>
+
+          <div class="split-grid">
+            <!-- Voice Command Log -->
+            <div class="surface">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+                <div>
+                  <h2 class="surface-title">Voice Command Log</h2>
+                  <p class="surface-desc">Parsed clinical intents and spoken assistant responses</p>
+                </div>
+                <button class="btn btn-ghost btn-sm" id="clearVoiceLogBtn" type="button">Clear</button>
+              </div>
+              <div class="log-list" id="voiceLogList">
+                <div class="log-item">
+                  <div class="log-item-head"><span class="intent-tag">READY</span><span>Local Voice Parser</span></div>
+                  <div class="log-reply">Waiting for your first voice command. Pick any chip above or click the microphone orb.</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Live Latest Result + Quick Share with AI -->
+            <div class="surface">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <div>
+                  <h2 class="surface-title">Latest Estimate &amp; AI Share</h2>
+                  <p class="surface-desc">Quickly hand off your result to any AI assistant</p>
+                </div>
+                <span class="risk-badge low" id="latestSnapBadge" hidden>Low</span>
+              </div>
+
+              <div class="explanation-box" id="latestSnapBody">
+                Run a voice command or pick any check from the vertical <strong>Health Checks</strong> bar on the left to populate your risk estimate here.
+              </div>
+
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                <button class="btn btn-secondary btn-sm" id="readLatestBtn" type="button">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+                  Read Aloud
+                </button>
+                <button class="btn btn-primary btn-sm" id="openShareHubBtn" type="button">
+                  More AI Share Options
+                </button>
+              </div>
+
+              <div class="ai-share-grid">
+                <button class="ai-btn" type="button" data-quick-ai="chatgpt">ChatGPT ↗</button>
+                <button class="ai-btn" type="button" data-quick-ai="claude">Claude ↗</button>
+                <button class="ai-btn" type="button" data-quick-ai="gemini">Gemini ↗</button>
+                <button class="ai-btn" type="button" data-quick-ai="perplexity">Perplexity ↗</button>
+                <button class="ai-btn" type="button" id="quickCopyPromptBtn">Copy Prompt</button>
+                <button class="ai-btn" type="button" id="quickDownloadJsonBtn">Export JSON</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ========== VIEW: DIABETES RISK CHECK (BONUS TIP FLAGSHIP) ========== -->
+        <section class="view-panel" id="view-check-diabetes">
+          <div class="page-header">
+            <div>
+              <div class="page-eyebrow">Health Check · Flagship Model</div>
+              <h1 class="page-title">Diabetes Risk Prediction</h1>
+              <p class="page-subtitle">Interpretable Pima Indians Diabetes–inspired logistic regression with real-time input checks (e.g., rejects age 500) and plain-language explanations.</p>
+            </div>
+          </div>
+          <div class="split-grid">
+            <form class="surface" id="diabetesForm" novalidate>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="dAge">Age <span class="field-hint">1–120 yrs</span></label>
+                  <input class="input" id="dAge" type="number" value="44" min="1" max="120" required />
+                  <span class="field-error" id="err-dAge"></span>
+                </div>
+                <div class="field">
+                  <label for="dSugar">Blood Sugar <span class="field-hint" id="dSugarHint">30–600 mg/dL</span></label>
+                  <input class="input" id="dSugar" type="number" step="0.1" value="142" required />
+                  <span class="field-error" id="err-dSugar"></span>
+                </div>
+                <div class="field">
+                  <label for="dContext">Reading Context</label>
+                  <select class="select" id="dContext">
+                    <option value="fasting">Fasting (before eating)</option>
+                    <option value="random">Random</option>
+                    <option value="postmeal">Post-meal (2 hrs after)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="dBmi">BMI <span class="field-hint">10–70 kg/m²</span></label>
+                  <input class="input" id="dBmi" type="number" step="0.1" value="26.4" required />
+                  <span class="field-error" id="err-dBmi"></span>
+                </div>
+                <div class="field">
+                  <label for="dSys">Systolic BP (top) <span class="field-hint">50–260</span></label>
+                  <input class="input" id="dSys" type="number" value="132" required />
+                  <span class="field-error" id="err-dSys"></span>
+                </div>
+                <div class="field">
+                  <label for="dDia">Diastolic BP (bottom) <span class="field-hint">30–160</span></label>
+                  <input class="input" id="dDia" type="number" value="84" required />
+                  <span class="field-error" id="err-dDia"></span>
+                </div>
+                <div class="field full" style="display:flex;flex-direction:row;gap:18px;flex-wrap:wrap;padding-top:4px;">
+                  <label class="checkbox-row"><input type="checkbox" id="dFamily" /> Family history of diabetes</label>
+                  <label class="checkbox-row"><input type="checkbox" id="dActive" /> Physically active (150+ min/wk)</label>
+                </div>
+                <div class="field full">
+                  <label>Symptoms (optional)</label>
+                  <div class="symptom-grid" id="dSymptomsGrid"></div>
+                </div>
+              </div>
+              <div style="display:flex;gap:10px;margin-top:18px;flex-wrap:wrap;">
+                <button class="btn btn-primary" type="submit">Estimate Diabetes Risk</button>
+                <button class="btn btn-secondary" type="button" id="dSampleHighBtn">Load High-Risk Demo</button>
+                <button class="btn btn-ghost" type="button" id="dResetBtn">Reset</button>
+              </div>
+            </form>
+            <div class="surface" id="result-diabetes"></div>
+          </div>
+        </section>
+
+        <!-- ========== VIEW: HEART / CARDIO CHECK ========== -->
+        <section class="view-panel" id="view-check-heart">
+          <div class="page-header">
+            <div>
+              <div class="page-eyebrow">Health Check · Cardiovascular</div>
+              <h1 class="page-title">Heart &amp; Cardio Risk Check</h1>
+              <p class="page-subtitle">UCI Heart Disease–inspired risk screening based on blood pressure, cholesterol, heart rate, smoking, and cardiac warning signs.</p>
+            </div>
+          </div>
+          <div class="split-grid">
+            <form class="surface" id="heartForm" novalidate>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="hAge">Age <span class="field-hint">1–120 yrs</span></label>
+                  <input class="input" id="hAge" type="number" value="49" required />
+                  <span class="field-error" id="err-hAge"></span>
+                </div>
+                <div class="field">
+                  <label for="hChol">Total Cholesterol <span class="field-hint">80–500 mg/dL</span></label>
+                  <input class="input" id="hChol" type="number" value="208" required />
+                  <span class="field-error" id="err-hChol"></span>
+                </div>
+                <div class="field">
+                  <label for="hSys">Systolic BP <span class="field-hint">50–260</span></label>
+                  <input class="input" id="hSys" type="number" value="136" required />
+                  <span class="field-error" id="err-hSys"></span>
+                </div>
+                <div class="field">
+                  <label for="hDia">Diastolic BP <span class="field-hint">30–160</span></label>
+                  <input class="input" id="hDia" type="number" value="86" required />
+                  <span class="field-error" id="err-hDia"></span>
+                </div>
+                <div class="field">
+                  <label for="hHr">Resting Heart Rate <span class="field-hint">30–220 bpm</span></label>
+                  <input class="input" id="hHr" type="number" value="78" required />
+                  <span class="field-error" id="err-hHr"></span>
+                </div>
+                <div class="field" style="justify-content:center;gap:10px;">
+                  <label class="checkbox-row"><input type="checkbox" id="hSmoker" /> Current smoker</label>
+                  <label class="checkbox-row"><input type="checkbox" id="hHighSugar" /> Elevated fasting sugar</label>
+                </div>
+                <div class="field full">
+                  <label>Cardiac symptoms (optional)</label>
+                  <div class="symptom-grid" id="hSymptomsGrid"></div>
+                </div>
+              </div>
+              <div style="display:flex;gap:10px;margin-top:18px;flex-wrap:wrap;">
+                <button class="btn btn-primary" type="submit">Estimate Heart Risk</button>
+                <button class="btn btn-secondary" type="button" id="hSampleHighBtn">Load Demo Case</button>
+              </div>
+            </form>
+            <div class="surface" id="result-heart"></div>
+          </div>
+        </section>
+
+        <!-- ========== VIEW: BLOOD PRESSURE CHECK ========== -->
+        <section class="view-panel" id="view-check-bp">
+          <div class="page-header">
+            <div>
+              <div class="page-eyebrow">Health Check · Vitals</div>
+              <h1 class="page-title">Blood Pressure Staging</h1>
+              <p class="page-subtitle">Instant category check with strict validation ensuring systolic pressure exceeds diastolic pressure.</p>
+            </div>
+          </div>
+          <div class="split-grid">
+            <form class="surface" id="bpForm" novalidate>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="bSys">Systolic (Top) <span class="field-hint">50–260 mmHg</span></label>
+                  <input class="input" id="bSys" type="number" value="124" required />
+                  <span class="field-error" id="err-bSys"></span>
+                </div>
+                <div class="field">
+                  <label for="bDia">Diastolic (Bottom) <span class="field-hint">30–160 mmHg</span></label>
+                  <input class="input" id="bDia" type="number" value="78" required />
+                  <span class="field-error" id="err-bDia"></span>
+                </div>
+                <div class="field full">
+                  <label for="bPulse">Pulse (Optional) <span class="field-hint">30–220 bpm</span></label>
+                  <input class="input" id="bPulse" type="number" value="72" />
+                  <span class="field-error" id="err-bPulse"></span>
+                </div>
+              </div>
+              <div style="margin-top:18px;">
+                <button class="btn btn-primary" type="submit">Check BP Stage</button>
+              </div>
+            </form>
+            <div class="surface" id="result-bp"></div>
+          </div>
+        </section>
+
+        <!-- ========== VIEW: BMI & METABOLIC CHECK ========== -->
+        <section class="view-panel" id="view-check-bmi">
+          <div class="page-header">
+            <div>
+              <div class="page-eyebrow">Health Check · Body Metrics</div>
+              <h1 class="page-title">BMI &amp; Metabolic Guide</h1>
+              <p class="page-subtitle">Calculate body mass index, healthy weight range, and optional waist circumference metabolic risk.</p>
+            </div>
+          </div>
+          <div class="split-grid">
+            <form class="surface" id="bmiForm" novalidate>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="mHeight">Height <span class="field-hint">90–250 cm</span></label>
+                  <input class="input" id="mHeight" type="number" value="170" required />
+                  <span class="field-error" id="err-mHeight"></span>
+                </div>
+                <div class="field">
+                  <label for="mWeight">Weight <span class="field-hint">20–300 kg</span></label>
+                  <input class="input" id="mWeight" type="number" step="0.1" value="68" required />
+                  <span class="field-error" id="err-mWeight"></span>
+                </div>
+                <div class="field full">
+                  <label for="mWaist">Waist Circumference (Optional) <span class="field-hint">40–200 cm</span></label>
+                  <input class="input" id="mWaist" type="number" placeholder="e.g. 86" />
+                  <span class="field-error" id="err-mWaist"></span>
+                </div>
+              </div>
+              <div style="display:flex;gap:10px;margin-top:18px;flex-wrap:wrap;">
+                <button class="btn btn-primary" type="submit">Calculate BMI</button>
+                <button class="btn btn-secondary" type="button" id="useBmiInDiabetesBtn">Use BMI in Diabetes Check</button>
+              </div>
+            </form>
+            <div class="surface" id="result-bmi"></div>
+          </div>
+        </section>
+
+        <!-- ========== VIEW: SYMPTOM TRIAGE ========== -->
+        <section class="view-panel" id="view-check-triage">
+          <div class="page-header">
+            <div>
+              <div class="page-eyebrow">Health Check · Safety Screening</div>
+              <h1 class="page-title">Interactive Symptom Triage</h1>
+              <p class="page-subtitle">Select any symptoms you are noticing, duration, and intensity to see prioritized urgency guidance.</p>
+            </div>
+          </div>
+          <div class="split-grid">
+            <form class="surface" id="triageForm">
+              <div class="field">
+                <label>Select symptoms</label>
+                <div class="symptom-grid" id="triageSymptomsGrid"></div>
+              </div>
+              <div class="form-grid" style="margin-top:16px;">
+                <div class="field">
+                  <label for="tDuration">How long?</label>
+                  <select class="select" id="tDuration">
+                    <option value="<24h">Less than 24 hours</option>
+                    <option value="1-3d" selected>1 to 3 days</option>
+                    <option value="4-14d">4 to 14 days</option>
+                    <option value="2w+">More than 2 weeks</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="tSeverity">Severity <span class="field-hint" id="tSevVal">5 / 10</span></label>
+                  <input id="tSeverity" type="range" min="1" max="10" value="5" style="accent-color:var(--accent);margin-top:10px;" />
+                </div>
+              </div>
+              <div style="margin-top:18px;">
+                <button class="btn btn-primary" type="submit">Assess Urgency</button>
+              </div>
+            </form>
+            <div class="surface" id="result-triage"></div>
+          </div>
+        </section>
+
+        <!-- ========== VIEW: EMERGENCY RED-FLAG GUIDE ========== -->
+        <section class="view-panel" id="view-check-emergency">
+          <div class="page-header">
+            <div>
+              <div class="page-eyebrow">Health Check · Urgent Care</div>
+              <h1 class="page-title">Emergency Red-Flag Guide</h1>
+              <p class="page-subtitle">Do not rely on any app or AI estimate when urgent warning signs appear. Contact emergency services immediately.</p>
+            </div>
+          </div>
+          <div class="safety-banner" style="background:var(--risk-high-bg);border-color:var(--risk-high-border);">
+            <svg style="color:var(--risk-high);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <div><strong>Emergency Numbers (India):</strong> Call <strong>108</strong> (Ambulance) or <strong>112</strong> (All-in-one Emergency). Outside India, call your local emergency number immediately (911 / 999 / 112).</div>
+          </div>
+          <div class="split-grid-equal">
+            <div class="surface">
+              <h2 class="surface-title" style="color:var(--risk-high);">Seek Immediate Emergency Care For</h2>
+              <div class="limitation-list">
+                <div class="limitation-row"><span class="limitation-num" style="background:var(--risk-high-bg);color:var(--risk-high);">!</span><div><strong>Chest pain or pressure</strong><p class="surface-desc">Especially spreading to left arm, shoulder, neck, or jaw, with sweating or nausea.</p></div></div>
+                <div class="limitation-row"><span class="limitation-num" style="background:var(--risk-high-bg);color:var(--risk-high);">!</span><div><strong>Stroke signs (F.A.S.T.)</strong><p class="surface-desc">Face drooping, arm weakness, sudden confusion, or slurred speech.</p></div></div>
+                <div class="limitation-row"><span class="limitation-num" style="background:var(--risk-high-bg);color:var(--risk-high);">!</span><div><strong>Severe breathing trouble</strong><p class="surface-desc">Gasping, inability to speak full sentences, or bluish lips.</p></div></div>
+              </div>
+            </div>
+            <div class="surface">
+              <h2 class="surface-title">Critical Health Numbers</h2>
+              <div class="limitation-list">
+                <div class="limitation-row"><span class="limitation-num">BP</span><div><strong>&ge; 180 / 120 mmHg</strong><p class="surface-desc">Wait 5 minutes and recheck; if unchanged or symptomatic, seek urgent medical care.</p></div></div>
+                <div class="limitation-row"><span class="limitation-num">BG</span><div><strong>Sugar &lt; 54 or &gt; 400 mg/dL</strong><p class="surface-desc">Severe hypoglycemia or hyperglycemia risk — especially with vomiting or drowsiness.</p></div></div>
+                <div class="limitation-row"><span class="limitation-num">HR</span><div><strong>Resting HR &lt; 45 or &gt; 140 bpm</strong><p class="surface-desc">If accompanied by fainting, dizziness, or chest discomfort, go to the nearest ER.</p></div></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ========== VIEW: EXPANDED SHARE WITH AI ASSISTANT HUB ========== -->
+        <section class="view-panel" id="view-share">
+          <div class="page-header">
+            <div>
+              <div class="page-eyebrow">Expanded AI Handoff</div>
+              <h1 class="page-title">Share with an AI Assistant</h1>
+              <p class="page-subtitle">Turn any health check into a structured, privacy-redacted prompt or downloadable bundle for ChatGPT, Claude, Gemini, Perplexity, or your doctor.</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" id="sharePrintBtn" type="button">Print / Save PDF</button>
+          </div>
+
+          <div class="split-grid">
+            <div class="surface">
+              <h2 class="surface-title">1. Choose Prompt Format</h2>
+              <p class="surface-desc" style="margin-bottom:12px;">Select the structure tailored to what you want an AI assistant to help with.</p>
+              <div class="template-tabs" id="shareTemplateTabs"></div>
+
+              <h2 class="surface-title" style="margin-top:18px;">2. Privacy &amp; Include Options</h2>
+              <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px;">
+                <label class="checkbox-row"><input type="checkbox" id="shareRedactChk" checked /> <span><strong>Redact personal info</strong> (anonymize name &amp; email before sharing)</span></label>
+                <label class="checkbox-row"><input type="checkbox" id="shareDisclaimerChk" checked /> Include medical disclaimer in prompt</label>
+                <label class="checkbox-row"><input type="checkbox" id="shareHistoryChk" /> Append last 5 saved check trends</label>
+                <label class="checkbox-row"><input type="checkbox" id="shareModelMetaChk" checked /> Include public dataset/model reference note</label>
+              </div>
+
+              <h2 class="surface-title" style="margin-top:18px;">3. Append Follow-up Questions</h2>
+              <div class="symptom-grid" id="shareFollowupChips" style="margin-top:8px;"></div>
+
+              <h2 class="surface-title" style="margin-top:18px;">4. Send or Export</h2>
+              <div class="ai-share-grid">
+                <button class="ai-btn" type="button" data-share-ai="chatgpt">Open ChatGPT ↗</button>
+                <button class="ai-btn" type="button" data-share-ai="claude">Open Claude ↗</button>
+                <button class="ai-btn" type="button" data-share-ai="gemini">Open Gemini ↗</button>
+                <button class="ai-btn" type="button" data-share-ai="perplexity">Open Perplexity ↗</button>
+              </div>
+              <div class="result-actions">
+                <button class="btn btn-primary btn-sm" id="shareCopyBtn" type="button">Copy Prompt</button>
+                <button class="btn btn-secondary btn-sm" id="shareNativeBtn" type="button">System Share</button>
+                <button class="btn btn-secondary btn-sm" id="shareDlMdBtn" type="button">Download .md</button>
+                <button class="btn btn-secondary btn-sm" id="shareDlJsonBtn" type="button">Download .json</button>
+                <button class="btn btn-secondary btn-sm" id="shareDlTxtBtn" type="button">Download .txt</button>
+                <button class="btn btn-secondary btn-sm" id="shareDlCsvBtn" type="button">History .csv</button>
+              </div>
+            </div>
+
+            <div class="surface">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                <h2 class="surface-title">Live Share Preview</h2>
+                <span class="mono" style="font-size:11.5px;color:var(--text-muted);" id="shareTokenMeta">0 chars · ~0 tokens</span>
+              </div>
+              <textarea class="textarea" id="sharePreviewBox" style="min-height:360px;" aria-label="Editable AI share prompt preview"></textarea>
+              <div class="share-card-preview" id="shareSummaryCard"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ========== VIEW: MODEL METRICS & LIMITATIONS ========== -->
+        <section class="view-panel" id="view-metrics">
+          <div class="page-header">
+            <div>
+              <div class="page-eyebrow">Transparency · Limitations 01–04</div>
+              <h1 class="page-title">Precision, Recall &amp; Safety Design</h1>
+              <p class="page-subtitle">In healthcare, missing a sick person (false negative) is worse than a false alarm. Slide the decision threshold to inspect the trade-off live.</p>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button class="btn btn-secondary btn-sm" id="dsDiabetesBtn" type="button">Pima Diabetes</button>
+              <button class="btn btn-secondary btn-sm" id="dsHeartBtn" type="button">UCI Heart</button>
+            </div>
+          </div>
+
+          <div class="metrics-kpi-grid" id="metricsKpiGrid"></div>
+
+          <div class="split-grid">
+            <div class="surface">
+              <h2 class="surface-title" id="metricsDatasetTitle">Pima Indians Diabetes (Public Benchmark)</h2>
+              <p class="surface-desc" id="metricsDatasetSource"></p>
+              <div class="field" style="margin-top:16px;">
+                <label for="thresholdSlider">Classification Threshold <span class="field-hint" id="thresholdValLabel">0.38 (High Recall)</span></label>
+                <input id="thresholdSlider" type="range" min="0.22" max="0.78" step="0.02" value="0.38" style="accent-color:var(--accent);" />
+              </div>
+              <div class="cm-grid" id="confusionMatrix"></div>
+              <div class="explanation-box" id="metricsThresholdNote" style="margin-top:14px;"></div>
+            </div>
+
+            <div class="surface">
+              <h2 class="surface-title">How Nova Solves Every Limitation</h2>
+              <p class="surface-desc">Mapped directly to IGNITE 2026 Problem Statement 2</p>
+              <div class="limitation-list">
+                <div class="limitation-row">
+                  <span class="limitation-num">01</span>
+                  <div><strong>Not a doctor</strong><p class="surface-desc">Persistent disclaimers clearly state estimates are not diagnoses, advising &ldquo;high risk, please see a doctor.&rdquo;</p></div>
+                </div>
+                <div class="limitation-row">
+                  <span class="limitation-num">02</span>
+                  <div><strong>Health data is private</strong><p class="surface-desc">Public benchmark concepts only (Pima &amp; UCI). Zero real patient uploads; local-only browser storage + prompt redaction.</p></div>
+                </div>
+                <div class="limitation-row">
+                  <span class="limitation-num">03</span>
+                  <div><strong>Small or imbalanced data</strong><p class="surface-desc">Prioritizes Recall (sensitivity) and F1 over raw accuracy, with an interactive threshold simulator.</p></div>
+                </div>
+                <div class="limitation-row">
+                  <span class="limitation-num">04</span>
+                  <div><strong>Users may type wrong values</strong><p class="surface-desc">Real-time input range checks reject impossible values like age 500, negative glucose, or systolic &le; diastolic BP.</p></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ========== VIEW: CHECK HISTORY ========== -->
+        <section class="view-panel" id="view-history">
+          <div class="page-header">
+            <div>
+              <div class="page-eyebrow">Local Records</div>
+              <h1 class="page-title">Saved Check History</h1>
+              <p class="page-subtitle">Stored exclusively inside your browser&rsquo;s local storage. Filter, export to CSV, or re-share any entry with an AI assistant.</p>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <select class="select" id="historyFilterType" style="width:auto;">
+                <option value="all">All checks</option>
+                <option value="diabetes">Diabetes</option>
+                <option value="heart">Heart</option>
+                <option value="bp">Blood Pressure</option>
+                <option value="bmi">BMI</option>
+                <option value="triage">Symptom Triage</option>
+              </select>
+              <button class="btn btn-secondary btn-sm" id="historyExportCsvBtn" type="button">Export CSV</button>
+              <button class="btn btn-danger btn-sm" id="historyClearBtn" type="button">Clear All</button>
+            </div>
+          </div>
+
+          <div class="surface" id="historyTrendCard" style="margin-bottom:16px;">
+            <h2 class="surface-title">Risk Estimate Trend</h2>
+            <p class="surface-desc">Visual trajectory across your recent checks</p>
+            <div class="sparkline-wrap" id="historySparkline"></div>
+          </div>
+
+          <div class="surface" id="historyListWrap"></div>
+        </section>
+
+        <!-- ========== VIEW: ACCOUNT (OPTIONAL — NOT FIRST PREFERENCE) ========== -->
+        <section class="view-panel" id="view-account">
+          <div class="page-header">
+            <div>
+              <div class="page-eyebrow">Optional Local Profile</div>
+              <h1 class="page-title">Account &amp; Sync Profile</h1>
+              <p class="page-subtitle">Logging in is completely optional — Nova works immediately as a guest. Create a local account to save default vitals for faster checks. Passwords are hashed locally with SHA-256 and never leave your browser.</p>
+            </div>
+          </div>
+
+          <!-- Logged-out state -->
+          <div class="auth-shell surface" id="authLoggedOutCard">
+            <div class="seg-tabs" role="tablist">
+              <button class="seg-tab active" id="tabLoginBtn" type="button" role="tab" aria-selected="true">Log In</button>
+              <button class="seg-tab" id="tabSignupBtn" type="button" role="tab" aria-selected="false">Sign Up</button>
+            </div>
+
+            <!-- Login Form -->
+            <form id="loginForm" novalidate>
+              <div style="display:flex;flex-direction:column;gap:14px;">
+                <div class="field">
+                  <label for="loginEmail">Email Address</label>
+                  <input class="input" id="loginEmail" type="email" placeholder="you@example.com" required />
+                </div>
+                <div class="field">
+                  <label for="loginPassword">Password</label>
+                  <input class="input" id="loginPassword" type="password" placeholder="Enter your password" required />
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;">
+                  <label class="checkbox-row"><input type="checkbox" id="loginRemember" checked /> Keep me signed in on this device</label>
+                </div>
+                <div class="field-error" id="loginError"></div>
+                <button class="btn btn-primary" type="submit" style="width:100%;">Log In</button>
+                <div style="text-align:center;padding-top:6px;border-top:1px solid var(--border-subtle);">
+                  <button class="btn btn-ghost btn-sm" type="button" id="tryDemoAccountBtn">Use Demo Account (demo@nova.local)</button>
+                </div>
+              </div>
+            </form>
+
+            <!-- Signup Form -->
+            <form id="signupForm" novalidate hidden>
+              <div style="display:flex;flex-direction:column;gap:14px;">
+                <div class="field">
+                  <label for="signupName">Full Name</label>
+                  <input class="input" id="signupName" type="text" placeholder="e.g. Priya Sharma" required />
+                </div>
+                <div class="field">
+                  <label for="signupEmail">Email Address</label>
+                  <input class="input" id="signupEmail" type="email" placeholder="priya@example.com" required />
+                </div>
+                <div class="form-grid">
+                  <div class="field">
+                    <label for="signupAge">Age (optional)</label>
+                    <input class="input" id="signupAge" type="number" min="1" max="120" placeholder="28" />
+                  </div>
+                  <div class="field">
+                    <label for="signupPassword">Password <span class="field-hint">6+ chars</span></label>
+                    <input class="input" id="signupPassword" type="password" placeholder="Create password" required />
+                    <div class="pw-strength-bar"><div class="pw-strength-fill" id="pwStrengthFill"></div></div>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="signupConfirm">Confirm Password</label>
+                  <input class="input" id="signupConfirm" type="password" placeholder="Re-enter password" required />
+                </div>
+                <div class="field-error" id="signupError"></div>
+                <button class="btn btn-primary" type="submit" style="width:100%;">Create Local Account</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Signed-in Profile state -->
+          <div class="auth-shell surface" id="authProfileCard" hidden>
+            <div style="display:flex;align-items:center;gap:14px;padding-bottom:16px;border-bottom:1px solid var(--border-subtle);margin-bottom:16px;">
+              <div class="avatar-circle signed-in" id="profileAvatar" style="width:48px;height:48px;font-size:18px;">A</div>
+              <div style="flex:1;min-width:0;">
+                <h2 class="surface-title" id="profileNameHeading">User</h2>
+                <p class="surface-desc" id="profileEmailText"></p>
+              </div>
+              <button class="btn btn-secondary btn-sm" id="logoutBtn" type="button">Log Out</button>
+            </div>
+
+            <form id="profileForm">
+              <div class="form-grid">
+                <div class="field full">
+                  <label for="profName">Display Name</label>
+                  <input class="input" id="profName" type="text" required />
+                </div>
+                <div class="field">
+                  <label for="profAge">Default Age</label>
+                  <input class="input" id="profAge" type="number" min="1" max="120" />
+                </div>
+                <div class="field">
+                  <label for="profHeight">Height (cm)</label>

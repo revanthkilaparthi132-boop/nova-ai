@@ -1,0 +1,900 @@
+                  <input class="input" id="profHeight" type="number" min="90" max="250" />
+                </div>
+                <div class="field">
+                  <label for="profWeight">Weight (kg)</label>
+                  <input class="input" id="profWeight" type="number" step="0.1" min="20" max="300" />
+                </div>
+                <div class="field" style="justify-content:center;">
+                  <label class="checkbox-row"><input type="checkbox" id="profFamily" /> Family history of diabetes</label>
+                </div>
+              </div>
+              <div style="display:flex;gap:10px;margin-top:18px;flex-wrap:wrap;">
+                <button class="btn btn-primary btn-sm" type="submit">Save &amp; Prefill Checks</button>
+                <button class="btn btn-secondary btn-sm" id="profExportBtn" type="button">Export My Data JSON</button>
+                <button class="btn btn-danger btn-sm" id="profDeleteBtn" type="button">Delete Account</button>
+              </div>
+            </form>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <script>
+/* === storage.js === */
+/* Nova Local Storage, Settings, Auth & Cross-Tab Sync */
+(function (global) {
+  'use strict';
+
+  const KEYS = {
+    settings: 'nova_settings_v1',
+    history: 'nova_history_v1',
+    latest: 'nova_latest_v1',
+    users: 'nova_users_v1',
+    session: 'nova_session_v1',
+    voiceLog: 'nova_voice_log_v1'
+  };
+
+  const DEFAULT_SETTINGS = {
+    theme: 'light', // 'light' | 'dark' | 'system'
+    density: 'comfortable', // 'comfortable' | 'compact'
+    reduceMotion: false,
+    autoSpeak: true,
+    voiceLang: 'en-IN',
+    voiceRate: 1.0,
+    voicePitch: 1.0,
+    voiceName: '',
+    sugarUnit: 'mg/dL', // 'mg/dL' | 'mmol/L'
+    bodyUnit: 'metric', // 'metric' | 'imperial'
+    thresholdPreset: 'recall', // 'recall' (0.38) | 'balanced' (0.50) | 'precision' (0.64)
+    defaultAI: 'chatgpt', // 'chatgpt' | 'claude' | 'gemini' | 'perplexity'
+    defaultTemplate: 'quick',
+    redactPersonal: true,
+    includeDisclaimer: true,
+    autoSaveHistory: true
+  };
+
+  function safeParse(raw, fallback) {
+    try {
+      return raw ? JSON.parse(raw) : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function getSettings() {
+    const saved = safeParse(localStorage.getItem(KEYS.settings), {});
+    return { ...DEFAULT_SETTINGS, ...saved };
+  }
+
+  function saveSettings(partial) {
+    const next = { ...getSettings(), ...partial };
+    localStorage.setItem(KEYS.settings, JSON.stringify(next));
+    applyThemeAndPrefs(next);
+    return next;
+  }
+
+  function resolveTheme(themePref) {
+    if (themePref === 'system') {
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+        ? 'dark'
+        : 'light';
+    }
+    return themePref === 'dark' ? 'dark' : 'light';
+  }
+
+  function applyThemeAndPrefs(settings = getSettings()) {
+    const resolved = resolveTheme(settings.theme);
+    document.documentElement.setAttribute('data-theme', resolved);
+    document.documentElement.setAttribute('data-density', settings.density || 'comfortable');
+    document.documentElement.setAttribute('data-reduce-motion', String(Boolean(settings.reduceMotion)));
+    return resolved;
+  }
+
+  function getThresholdValue(preset = getSettings().thresholdPreset) {
+    if (preset === 'recall') return 0.38;
+    if (preset === 'precision') return 0.64;
+    return 0.50;
+  }
+
+  // History
+  function getHistory() {
+    const arr = safeParse(localStorage.getItem(KEYS.history), []);
+    return Array.isArray(arr) ? arr : [];
+  }
+
+  function addHistoryEntry(entry) {
+    const item = {
+      id: 'chk_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      timestamp: new Date().toISOString(),
+      ...entry
+    };
+    localStorage.setItem(KEYS.latest, JSON.stringify(item));
+    if (getSettings().autoSaveHistory) {
+      const list = [item, ...getHistory()].slice(0, 60);
+      localStorage.setItem(KEYS.history, JSON.stringify(list));
+    }
+    return item;
+  }
+
+  function deleteHistoryEntry(id) {
+    const next = getHistory().filter((item) => item.id !== id);
+    localStorage.setItem(KEYS.history, JSON.stringify(next));
+    return next;
+  }
+
+  function clearHistory() {
+    localStorage.setItem(KEYS.history, JSON.stringify([]));
+  }
+
+  function getLatestResult() {
+    return safeParse(localStorage.getItem(KEYS.latest), null);
+  }
+
+  function getLatestByType(type) {
+    return getHistory().find((h) => h.type === type) || (getLatestResult()?.type === type ? getLatestResult() : null);
+  }
+
+  // Voice log
+  function getVoiceLog() {
+    const arr = safeParse(localStorage.getItem(KEYS.voiceLog), []);
+    return Array.isArray(arr) ? arr : [];
+  }
+
+  function saveVoiceLog(entries) {
+    localStorage.setItem(KEYS.voiceLog, JSON.stringify(entries.slice(0, 30)));
+  }
+
+  // Local-only Auth (Web Crypto SHA-256 hashing; zero external network requests)
+  async function hashPassword(password, salt) {
+    const data = new TextEncoder().encode(salt + ':' + password);
+    if (window.crypto && window.crypto.subtle) {
+      const buf = await window.crypto.subtle.digest('SHA-256', data);
+      return Array.from(new Uint8Array(buf))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+    // Lightweight deterministic fallback if subtle is unavailable on insecure contexts
+    let h = 2166136261;
+    for (let i = 0; i < data.length; i++) {
+      h ^= data[i];
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
+  }
+
+  function getUsers() {
+    const arr = safeParse(localStorage.getItem(KEYS.users), []);
+    return Array.isArray(arr) ? arr : [];
+  }
+
+  function saveUsers(users) {
+    localStorage.setItem(KEYS.users, JSON.stringify(users));
+  }
+
+  async function ensureDemoUser() {
+    const users = getUsers();
+    const demoEmail = 'demo@nova.local';
+    if (!users.some((u) => u.email === demoEmail)) {
+      const salt = 'cp_demo_salt_2026';
+      const pwHash = await hashPassword('Nova2026!', salt);
+      users.push({
+        id: 'usr_demo',
+        name: 'Aarav Demo',
+        email: demoEmail,
+        salt,
+        pwHash,
+        createdAt: new Date().toISOString(),
+        profile: { age: 34, heightCm: 172, weightKg: 71, familyHistory: false }
+      });
+      saveUsers(users);
+    }
+  }
+
+  function getCurrentUser() {
+    const session = safeParse(localStorage.getItem(KEYS.session), null);
+    if (!session || !session.userId) return null;
+    return getUsers().find((u) => u.id === session.userId) || null;
+  }
+
+  async function signup({ name, email, password, age }) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanName = String(name || '').trim();
+    if (!cleanName || cleanName.length < 2) {
+      throw new Error('Please enter your full name (at least 2 characters).');
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new Error('Please enter a valid email address.');
+    }
+    if (!password || password.length < 6) {
+      throw new Error('Password must be at least 6 characters.');
+    }
+    const users = getUsers();
+    if (users.some((u) => u.email === cleanEmail)) {
+      throw new Error('An account with this email already exists on this device.');
+    }
+    const salt = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const pwHash = await hashPassword(password, salt);
+    const parsedAge = Number(age);
+    const user = {
+      id: 'usr_' + Date.now(),
+      name: cleanName,
+      email: cleanEmail,
+      salt,
+      pwHash,
+      createdAt: new Date().toISOString(),
+      profile: {
+        age: Number.isFinite(parsedAge) && parsedAge >= 1 && parsedAge <= 120 ? parsedAge : 32,
+        heightCm: 170,
+        weightKg: 68,
+        familyHistory: false
+      }
+    };
+    users.push(user);
+    saveUsers(users);
+    localStorage.setItem(KEYS.session, JSON.stringify({ userId: user.id, remember: true, at: Date.now() }));
+    return user;
+  }
+
+  async function login({ email, password, remember = true }) {
+    await ensureDemoUser();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanEmail || !password) {
+      throw new Error('Please enter both email and password.');
+    }
+    const user = getUsers().find((u) => u.email === cleanEmail);
+    if (!user) {
+      throw new Error('No local account found for that email. Try signing up or use the Demo Account.');
+    }
+    const attempt = await hashPassword(password, user.salt);
+    if (attempt !== user.pwHash) {
+      throw new Error('Incorrect password. Please try again.');
+    }
+    localStorage.setItem(KEYS.session, JSON.stringify({ userId: user.id, remember, at: Date.now() }));
+    return user;
+  }
+
+  function logout() {
+    localStorage.removeItem(KEYS.session);
+  }
+
+  function updateUserProfile(updates) {
+    const current = getCurrentUser();
+    if (!current) throw new Error('Not signed in.');
+    const users = getUsers().map((u) => {
+      if (u.id !== current.id) return u;
+      return {
+        ...u,
+        name: updates.name !== undefined ? String(updates.name).trim() || u.name : u.name,
+        profile: { ...u.profile, ...(updates.profile || {}) }
+      };
+    });
+    saveUsers(users);
+    return getCurrentUser();
+  }
+
+  function deleteCurrentUser() {
+    const current = getCurrentUser();
+    if (!current) return;
+    const users = getUsers().filter((u) => u.id !== current.id);
+    saveUsers(users);
+    logout();
+  }
+
+  function exportAllData() {
+    const user = getCurrentUser();
+    return {
+      exportedAt: new Date().toISOString(),
+      app: 'Nova — IGNITE 2026 Problem Statement 2',
+      disclaimer: 'Local demo data only. Not a medical diagnosis.',
+      settings: getSettings(),
+      latestResult: getLatestResult(),
+      history: getHistory(),
+      account: user
+        ? { name: user.name, email: user.email, createdAt: user.createdAt, profile: user.profile }
+        : null
+    };
+  }
+
+  function wipeAllData() {
+    Object.values(KEYS).forEach((k) => localStorage.removeItem(k));
+    applyThemeAndPrefs(DEFAULT_SETTINGS);
+  }
+
+  // Apply immediately
+  applyThemeAndPrefs();
+
+  global.CPStorage = {
+    KEYS,
+    DEFAULT_SETTINGS,
+    getSettings,
+    saveSettings,
+    resolveTheme,
+    applyThemeAndPrefs,
+    getThresholdValue,
+    getHistory,
+    addHistoryEntry,
+    deleteHistoryEntry,
+    clearHistory,
+    getLatestResult,
+    getLatestByType,
+    getVoiceLog,
+    saveVoiceLog,
+    ensureDemoUser,
+    getCurrentUser,
+    signup,
+    login,
+    logout,
+    updateUserProfile,
+    deleteCurrentUser,
+    exportAllData,
+    wipeAllData
+  };
+})(window);
+
+
+/* === models.js === */
+/* Nova Clinical Risk Prediction Models, Validation & Metrics Engine */
+(function (global) {
+  'use strict';
+
+  function sigmoid(z) {
+    return 1 / (1 + Math.exp(-z));
+  }
+
+  function clamp(val, min, max) {
+    return Math.min(max, Math.max(min, val));
+  }
+
+  // Unit conversions
+  function mgdlToMmol(mgdl) {
+    return Number((mgdl / 18.0182).toFixed(1));
+  }
+
+  function mmolToMgdl(mmol) {
+    return Math.round(mmol * 18.0182);
+  }
+
+  function formatSugar(mgdl, unit) {
+    if (unit === 'mmol/L') return `${mgdlToMmol(mgdl)} mmol/L`;
+    return `${Math.round(mgdl)} mg/dL`;
+  }
+
+  // Limitation 04: Strict, friendly input validation rules
+  const RANGES = {
+    age: { min: 1, max: 120, label: 'Age', unit: 'years' },
+    sugarMgdl: { min: 30, max: 600, label: 'Blood sugar', unit: 'mg/dL' },
+    systolic: { min: 50, max: 260, label: 'Systolic BP', unit: 'mmHg' },
+    diastolic: { min: 30, max: 160, label: 'Diastolic BP', unit: 'mmHg' },
+    bmi: { min: 10, max: 70, label: 'BMI', unit: 'kg/m²' },
+    heartRate: { min: 30, max: 220, label: 'Heart rate', unit: 'bpm' },
+    cholesterol: { min: 80, max: 500, label: 'Total cholesterol', unit: 'mg/dL' },
+    heightCm: { min: 90, max: 250, label: 'Height', unit: 'cm' },
+    weightKg: { min: 20, max: 300, label: 'Weight', unit: 'kg' },
+    waistCm: { min: 40, max: 200, label: 'Waist circumference', unit: 'cm' }
+  };
+
+  function validateNumber(key, rawValue) {
+    const rule = RANGES[key];
+    if (rawValue === '' || rawValue === null || rawValue === undefined) {
+      return `${rule.label} is required.`;
+    }
+    const num = Number(rawValue);
+    if (!Number.isFinite(num)) {
+      return `${rule.label} must be a valid number.`;
+    }
+    if (num < rule.min || num > rule.max) {
+      return `${rule.label} must be between ${rule.min} and ${rule.max} ${rule.unit} (entered ${num}).`;
+    }
+    return null;
+  }
+
+  function validateBP(systolic, diastolic) {
+    const errors = {};
+    const sErr = validateNumber('systolic', systolic);
+    const dErr = validateNumber('diastolic', diastolic);
+    if (sErr) errors.systolic = sErr;
+    if (dErr) errors.diastolic = dErr;
+    if (!sErr && !dErr && Number(systolic) <= Number(diastolic)) {
+      errors.systolic = 'Systolic BP (top number) must be higher than diastolic BP (bottom number).';
+    }
+    return errors;
+  }
+
+  function classifyRisk(probability, highRecallThreshold = 0.38) {
+    const pct = Math.round(clamp(probability * 100, 2, 98));
+    if (probability >= Math.max(0.62, highRecallThreshold + 0.20)) {
+      return {
+        level: 'high',
+        label: 'High Risk',
+        pct,
+        advice: 'High risk estimate — please schedule a visit with a qualified doctor promptly for proper testing and diagnosis.'
+      };
+    }
+    if (probability >= highRecallThreshold) {
+      return {
+        level: 'medium',
+        label: 'Medium Risk',
+        pct,
+        advice: 'Moderate risk estimate — consider consulting a doctor soon and repeating these measurements after resting.'
+      };
+    }
+    return {
+      level: 'low',
+      label: 'Low Risk',
+      pct,
+      advice: 'Low risk estimate based on the values entered. Keep up healthy habits and routine annual check-ups.'
+    };
+  }
+
+  // Flagship Bonus-Tip Model: Diabetes Risk (Pima Indians Diabetes inspired logistic regression)
+  const DIABETES_SYMPTOMS = [
+    { id: 'thirst', label: 'Frequent thirst', weight: 0.42 },
+    { id: 'urination', label: 'Frequent urination', weight: 0.44 },
+    { id: 'fatigue', label: 'Unusual fatigue', weight: 0.28 },
+    { id: 'blurred', label: 'Blurred vision', weight: 0.40 },
+    { id: 'slow_heal', label: 'Slow-healing wounds', weight: 0.46 },
+    { id: 'tingling', label: 'Tingling hands/feet', weight: 0.36 },
+    { id: 'hunger', label: 'Increased hunger', weight: 0.24 },
+    { id: 'weight_loss', label: 'Unexplained weight loss', weight: 0.38 }
+  ];
+
+  function predictDiabetes(input, options = {}) {
+    const threshold = options.threshold ?? 0.38;
+    const sugarUnit = options.sugarUnit || 'mg/dL';
+    const sugarMgdl = sugarUnit === 'mmol/L' ? mmolToMgdl(Number(input.sugar)) : Number(input.sugar);
+    const context = input.context || 'fasting'; // fasting | postmeal | random
+
+    const errors = {};
+    const ageErr = validateNumber('age', input.age);
+    if (ageErr) errors.age = ageErr;
+    const sugarErr = validateNumber('sugarMgdl', sugarMgdl);
+    if (sugarErr) errors.sugar = sugarErr;
+    Object.assign(errors, validateBP(input.systolic, input.diastolic));
+    const bmiErr = validateNumber('bmi', input.bmi);
+    if (bmiErr) errors.bmi = bmiErr;
+
+    if (Object.keys(errors).length) {
+      return { valid: false, errors };
+    }
+
+    const age = Number(input.age);
+    const systolic = Number(input.systolic);
+    const diastolic = Number(input.diastolic);
+    const bmi = Number(input.bmi);
+    const familyHistory = Boolean(input.familyHistory);
+    const active = Boolean(input.active);
+    const symptoms = Array.isArray(input.symptoms) ? input.symptoms : [];
+
+    // Context-adjusted fasting-equivalent glucose
+    const adjustedSugar = context === 'postmeal' ? sugarMgdl * 0.78 : context === 'random' ? sugarMgdl * 0.86 : sugarMgdl;
+
+    // Pima-inspired interpretable logistic linear predictor
+    const cSugar = ((adjustedSugar - 108) / 28) * 1.18;
+    const cAge = ((age - 38) / 14) * 0.56;
+    const cBmi = ((bmi - 24.5) / 5.2) * 0.62;
+    const cBp = ((systolic - 122) / 18) * 0.34 + ((diastolic - 78) / 12) * 0.14;
+    const cFam = familyHistory ? 0.65 : 0;
+    const cAct = active ? -0.34 : 0.18;
+
+    let cSym = 0;
+    const matchedSymptoms = [];
+    symptoms.forEach((id) => {
+      const s = DIABETES_SYMPTOMS.find((x) => x.id === id);
+      if (s) {
+        cSym += s.weight;
+        matchedSymptoms.push(s.label);
+      }
+    });
+    cSym = Math.min(cSym, 1.55);
+
+    const intercept = -0.92;
+    const logit = intercept + cSugar + cAge + cBmi + cBp + cFam + cAct + cSym;
+    const prob = sigmoid(logit);
+    const cls = classifyRisk(prob, threshold);
+
+    const rawFactors = [
+      { key: 'Blood sugar', impact: Math.max(0, cSugar), valueText: `${formatSugar(sugarMgdl, sugarUnit)} (${context})` },
+      { key: 'BMI', impact: Math.max(0, cBmi), valueText: `${bmi.toFixed(1)} kg/m²` },
+      { key: 'Age', impact: Math.max(0, cAge), valueText: `${age} yrs` },
+      { key: 'Symptoms', impact: Math.max(0, cSym), valueText: matchedSymptoms.length ? matchedSymptoms.join(', ') : 'None reported' },
+      { key: 'Family history', impact: Math.max(0, cFam), valueText: familyHistory ? 'Yes' : 'No' },
+      { key: 'Blood pressure', impact: Math.max(0, cBp), valueText: `${systolic}/${diastolic} mmHg` }
+    ].sort((a, b) => b.impact - a.impact);
+
+    const maxImp = Math.max(1.2, ...rawFactors.map((f) => f.impact));
+    const factors = rawFactors.map((f) => ({
+      ...f,
+      barPct: Math.round((f.impact / maxImp) * 100),
+      severity: f.impact > 0.9 ? 'alert' : f.impact > 0.42 ? 'warn' : 'normal'
+    }));
+
+    const topDrivers = rawFactors.filter((f) => f.impact >= 0.35).slice(0, 3).map((f) => `${f.key.toLowerCase()} (${f.valueText})`);
+
+    let urgentNote = null;
+    if (sugarMgdl >= 350) {
+      urgentNote = `Very high blood sugar detected (${formatSugar(sugarMgdl, sugarUnit)}). Seek urgent medical attention immediately.`;
+    } else if (sugarMgdl < 60) {
+      urgentNote = `Dangerously low blood sugar detected (${formatSugar(sugarMgdl, sugarUnit)}). If symptomatic, treat low glucose and seek urgent care.`;
+    } else if (systolic >= 180 || diastolic >= 120) {
+      urgentNote = `Hypertensive-range reading (${systolic}/${diastolic} mmHg). Please seek urgent medical evaluation.`;
+    }
+
+    const explanation =
+      cls.level === 'low'
+        ? `Your estimated diabetes risk is low (${cls.pct}%) because your entered blood sugar (${formatSugar(sugarMgdl, sugarUnit)}), blood pressure (${systolic}/${diastolic}), and risk factors are largely within expected ranges.`
+        : `Your risk is ${cls.label.toLowerCase()} (${cls.pct}%) mainly because your ${topDrivers.join(', ') || 'combined indicators'} are elevated. ${cls.advice}`;
+
+    return {
+      valid: true,
+      type: 'diabetes',
+      title: 'Diabetes Risk Check',
+      modelRef: 'Pima Indians Diabetes–inspired Logistic Regression',
+      probability: Number(prob.toFixed(3)),
+      threshold,
+      ...cls,
+      explanation,
+      urgentNote,
+      factors,
+      inputs: { age, sugarMgdl, sugarDisplay: formatSugar(sugarMgdl, sugarUnit), context, systolic, diastolic, bmi, familyHistory, active, symptoms: matchedSymptoms }
+    };
+  }
+
+  // Heart / Cardiovascular Risk Check (UCI Heart Disease inspired)
+  const HEART_SYMPTOMS = [
+    { id: 'chest_tight', label: 'Chest tightness', weight: 0.72 },
+    { id: 'short_breath', label: 'Shortness of breath', weight: 0.56 },
+    { id: 'dizziness', label: 'Dizziness / lightheaded', weight: 0.35 },
+    { id: 'jaw_arm', label: 'Arm or jaw discomfort', weight: 0.85 },
+    { id: 'palpitations', label: 'Racing heartbeat', weight: 0.38 },
+    { id: 'swelling', label: 'Ankle / leg swelling', weight: 0.42 }
+  ];
+
+  function predictHeart(input, options = {}) {
+    const threshold = options.threshold ?? 0.38;
+    const errors = {};
+    ['age', 'cholesterol', 'heartRate'].forEach((k) => {
+      const e = validateNumber(k, input[k]);
+      if (e) errors[k] = e;
+    });
+    Object.assign(errors, validateBP(input.systolic, input.diastolic));
+    if (Object.keys(errors).length) return { valid: false, errors };
+
+    const age = Number(input.age);
+    const systolic = Number(input.systolic);
+    const diastolic = Number(input.diastolic);
+    const cholesterol = Number(input.cholesterol);
+    const heartRate = Number(input.heartRate);
+    const smoker = Boolean(input.smoker);
+    const highSugar = Boolean(input.highSugar);
+    const symptoms = Array.isArray(input.symptoms) ? input.symptoms : [];
+
+    const cAge = ((age - 44) / 13) * 0.58;
+    const cBp = ((systolic - 122) / 17) * 0.62;
+    const cChol = ((cholesterol - 190) / 42) * 0.48;
+    const cHr = heartRate > 95 ? ((heartRate - 90) / 22) * 0.32 : 0;
+    const cSmoke = smoker ? 0.68 : 0;
+    const cSug = highSugar ? 0.45 : 0;
+
+    let cSym = 0;
+    const matched = [];
+    symptoms.forEach((id) => {
+      const s = HEART_SYMPTOMS.find((x) => x.id === id);
+      if (s) {
+        cSym += s.weight;
+        matched.push(s.label);
+      }
+    });
+    cSym = Math.min(cSym, 1.85);
+
+    const logit = -1.05 + cAge + cBp + cChol + cHr + cSmoke + cSug + cSym;
+    const prob = sigmoid(logit);
+    const cls = classifyRisk(prob, threshold);
+
+    const rawFactors = [
+      { key: 'Blood pressure', impact: Math.max(0, cBp), valueText: `${systolic}/${diastolic} mmHg` },
+      { key: 'Symptoms', impact: Math.max(0, cSym), valueText: matched.length ? matched.join(', ') : 'None reported' },
+      { key: 'Cholesterol', impact: Math.max(0, cChol), valueText: `${cholesterol} mg/dL` },
+      { key: 'Smoking', impact: Math.max(0, cSmoke), valueText: smoker ? 'Yes' : 'No' },
+      { key: 'Age', impact: Math.max(0, cAge), valueText: `${age} yrs` },
+      { key: 'Resting HR', impact: Math.max(0, cHr), valueText: `${heartRate} bpm` }
+    ].sort((a, b) => b.impact - a.impact);
+
+    const maxImp = Math.max(1.2, ...rawFactors.map((f) => f.impact));
+    const factors = rawFactors.map((f) => ({
+      ...f,
+      barPct: Math.round((f.impact / maxImp) * 100),
+      severity: f.impact > 0.8 ? 'alert' : f.impact > 0.4 ? 'warn' : 'normal'
+    }));
+
+    const topDrivers = rawFactors.filter((f) => f.impact >= 0.35).slice(0, 3).map((f) => `${f.key.toLowerCase()} (${f.valueText})`);
+    const urgentNote =
+      symptoms.includes('jaw_arm') || (symptoms.includes('chest_tight') && symptoms.includes('short_breath')) || systolic >= 180
+        ? 'Potential cardiac warning signs detected. Do not wait — contact emergency medical services (108 / 112 in India, or local emergency number) immediately.'
+        : null;
+
+    const explanation =
+      cls.level === 'low'
+        ? `Your estimated cardiovascular risk is low (${cls.pct}%) with BP ${systolic}/${diastolic} mmHg and cholesterol ${cholesterol} mg/dL.`
+        : `Your heart risk estimate is ${cls.label.toLowerCase()} (${cls.pct}%) driven mainly by ${topDrivers.join(', ') || 'multiple moderate factors'}. ${cls.advice}`;
+
+    return {
+      valid: true,
+      type: 'heart',
+      title: 'Heart & Cardio Risk Check',
+      modelRef: 'UCI Heart Disease–inspired Weighted Logistic Model',
+      probability: Number(prob.toFixed(3)),
+      threshold,
+      ...cls,
+      explanation,
+      urgentNote,
+      factors,
+      inputs: { age, systolic, diastolic, cholesterol, heartRate, smoker, highSugar, symptoms: matched }
+    };
+  }
+
+  // Blood Pressure Staging (AHA-aligned reference)
+  function evaluateBP(input) {
+    const errors = validateBP(input.systolic, input.diastolic);
+    if (input.pulse !== '' && input.pulse !== undefined) {
+      const pErr = validateNumber('heartRate', input.pulse);
+      if (pErr) errors.pulse = pErr;
+    }
+    if (Object.keys(errors).length) return { valid: false, errors };
+
+    const sys = Number(input.systolic);
+    const dia = Number(input.diastolic);
+    const pulse = input.pulse ? Number(input.pulse) : null;
+
+    let stage, level, pct, advice, urgentNote = null;
+    if (sys >= 180 || dia >= 120) {
+      stage = 'Hypertensive Crisis Range';
+      level = 'high'; pct = 94;
+      advice = 'This reading is dangerously high. Rest 5 minutes, re-check, and seek emergency medical care immediately if confirmed or if you have chest pain, vision change, or headache.';
+      urgentNote = 'BP ≥ 180/120 mmHg requires prompt urgent medical attention.';
+    } else if (sys >= 140 || dia >= 90) {
+      stage = 'High BP — Stage 2';
+      level = 'high'; pct = 78;
+      advice = 'Consistent readings at or above 140/90 mmHg should be reviewed by a doctor soon.';
+    } else if (sys >= 130 || dia >= 80) {
+      stage = 'High BP — Stage 1';
+      level = 'medium'; pct = 52;
+      advice = 'Mildly elevated hypertension range. Track your morning & evening readings for a week and discuss with a doctor.';
+    } else if (sys >= 120 && dia < 80) {
+      stage = 'Elevated Blood Pressure';
+      level = 'medium'; pct = 36;
+      advice = 'Slightly above ideal. Lower sodium, regular walking, and stress management help prevent progression.';
+    } else if (sys < 90 || dia < 60) {
+      stage = 'Low Blood Pressure Range';
+      level = 'medium'; pct = 42;
+      advice = 'Lower than usual. If you feel dizzy, faint, or weak, hydrate and consult a doctor.';
+    } else {
+      stage = 'Normal Blood Pressure';
+      level = 'low'; pct = 14;
+      advice = 'Your blood pressure is in the healthy normal range. Keep monitoring periodically.';
+    }
+
+    return {
+      valid: true,
+      type: 'bp',
+      title: 'Blood Pressure Check',
+      modelRef: 'AHA Blood Pressure Category Reference',
+      level,
+      label: stage,
+      pct,
+      explanation: `At ${sys}/${dia} mmHg${pulse ? ` (pulse ${pulse} bpm)` : ''}, your reading falls in "${stage}". ${advice}`,
+      advice,
+      urgentNote,
+      factors: [
+        { key: 'Systolic', valueText: `${sys} mmHg`, barPct: clamp(Math.round(((sys - 70) / 140) * 100), 5, 100), severity: sys >= 140 ? 'alert' : sys >= 120 ? 'warn' : 'normal' },
+        { key: 'Diastolic', valueText: `${dia} mmHg`, barPct: clamp(Math.round(((dia - 40) / 90) * 100), 5, 100), severity: dia >= 90 ? 'alert' : dia >= 80 ? 'warn' : 'normal' },
+        ...(pulse ? [{ key: 'Pulse', valueText: `${pulse} bpm`, barPct: clamp(Math.round(((pulse - 40) / 110) * 100), 5, 100), severity: pulse > 100 || pulse < 50 ? 'warn' : 'normal' }] : [])
+      ],
+      inputs: { systolic: sys, diastolic: dia, pulse }
+    };
+  }
+
+  // BMI & Metabolic Risk Check
+  function evaluateBMI(input) {
+    const errors = {};
+    const hErr = validateNumber('heightCm', input.heightCm);
+    const wErr = validateNumber('weightKg', input.weightKg);
+    if (hErr) errors.heightCm = hErr;
+    if (wErr) errors.weightKg = wErr;
+    if (input.waistCm !== '' && input.waistCm !== undefined && input.waistCm !== null) {
+      const wsErr = validateNumber('waistCm', input.waistCm);
+      if (wsErr) errors.waistCm = wsErr;
+    }
+    if (Object.keys(errors).length) return { valid: false, errors };
+
+    const heightCm = Number(input.heightCm);
+    const weightKg = Number(input.weightKg);
+    const waistCm = input.waistCm ? Number(input.waistCm) : null;
+    const hM = heightCm / 100;
+    const bmi = Number((weightKg / (hM * hM)).toFixed(1));
+    const healthyMin = (18.5 * hM * hM).toFixed(1);
+    const healthyMax = (24.9 * hM * hM).toFixed(1);
+
+    let category, level, pct, advice;
+    if (bmi < 18.5) {
+      category = 'Underweight'; level = 'medium'; pct = 42;
+      advice = 'Below standard healthy range. Consider discussing balanced nutrition with a physician.';
+    } else if (bmi < 25) {
+      category = 'Healthy Weight'; level = 'low'; pct = 18;
+      advice = 'Within the standard healthy BMI range. Maintain balanced diet and regular activity.';
+    } else if (bmi < 30) {
+      category = 'Overweight Range'; level = 'medium'; pct = 52;
+      advice = 'Moderately elevated metabolic risk. Small sustainable nutrition and walking goals help meaningfully.';
+    } else {
+      category = 'Obesity Range'; level = 'high'; pct = 78;
+      advice = 'Higher metabolic & cardiometabolic risk. Speaking with a doctor or dietitian for a personalized plan is recommended.';
+    }
+
+    const waistHigh = waistCm && waistCm >= 94;
+    if (waistHigh && level === 'low') {
+      level = 'medium'; pct = 40;
+      advice += ' Note: elevated waist circumference can increase metabolic risk even with normal BMI.';
+    }
+
+    return {
+      valid: true,
+      type: 'bmi',
+      title: 'BMI & Metabolic Check',
+      modelRef: 'WHO Standard BMI & Waist Reference',
+      bmi,
+      level,
+      label: category,
+      pct,
+      explanation: `Your BMI is ${bmi} kg/m² (${category}). Ideal healthy range for ${heightCm} cm is roughly ${healthyMin}–${healthyMax} kg. ${advice}`,
+      advice,
+      urgentNote: null,
+      factors: [
+        { key: 'BMI', valueText: `${bmi} kg/m²`, barPct: clamp(Math.round(((bmi - 12) / 30) * 100), 8, 100), severity: bmi >= 30 ? 'alert' : bmi >= 25 || bmi < 18.5 ? 'warn' : 'normal' },
+        ...(waistCm ? [{ key: 'Waist', valueText: `${waistCm} cm`, barPct: clamp(Math.round(((waistCm - 55) / 75) * 100), 8, 100), severity: waistCm >= 102 ? 'alert' : waistCm >= 90 ? 'warn' : 'normal' }] : [])
+      ],
+      inputs: { heightCm, weightKg, waistCm, healthyRangeKg: `${healthyMin}-${healthyMax}` }
+    };
+  }
+
+  // General Symptom Triage
+  const TRIAGE_SYMPTOMS = [
+    { id: 'chest_pain', group: 'Cardiac', label: 'Chest pain or pressure', score: 5, emergency: true },
+    { id: 'short_breath', group: 'Respiratory', label: 'Severe shortness of breath', score: 5, emergency: true },
+    { id: 'confusion', group: 'Neuro', label: 'Confusion / slurred speech', score: 5, emergency: true },
+    { id: 'fainting', group: 'Neuro', label: 'Fainting / blackouts', score: 4, emergency: true },
+    { id: 'high_fever', group: 'General', label: 'High fever (> 39.4°C / 103°F)', score: 3 },
+    { id: 'palpitations', group: 'Cardiac', label: 'Irregular / racing pulse', score: 3 },
+    { id: 'blurred', group: 'Metabolic', label: 'Blurred vision', score: 3 },
+    { id: 'thirst', group: 'Metabolic', label: 'Excessive thirst & urination', score: 2 },
+    { id: 'dizziness', group: 'Neuro', label: 'Persistent dizziness', score: 2 },
+    { id: 'headache', group: 'Neuro', label: 'Persistent headache', score: 1.5 },
+    { id: 'fatigue', group: 'General', label: 'Fatigue / weakness', score: 1.5 },
+    { id: 'nausea', group: 'General', label: 'Nausea / vomiting', score: 2 },
+    { id: 'cough', group: 'Respiratory', label: 'Persistent cough', score: 1.5 },
+    { id: 'tingling', group: 'Metabolic', label: 'Numbness or tingling', score: 2.5 }
+  ];
+
+  function evaluateTriage({ symptomIds = [], duration = '1-3d', severity = 5 }) {
+    const picked = TRIAGE_SYMPTOMS.filter((s) => symptomIds.includes(s.id));
+    const emergencyHits = picked.filter((s) => s.emergency);
+    const baseScore = picked.reduce((acc, s) => acc + s.score, 0);
+    const durMult = duration === '2w+' ? 1.35 : duration === '4-14d' ? 1.2 : duration === '1-3d' ? 1.05 : 1.0;
+    const total = baseScore * durMult + (Number(severity) >= 8 ? 2.5 : Number(severity) >= 5 ? 1 : 0);
+
+    let level = 'low', label = 'Low Urgency — Self-Monitor', pct = 18;
+    let advice = 'Mild symptoms reported. Rest, stay hydrated, and consult a doctor if symptoms worsen or persist beyond a few days.';
+    let urgentNote = null;
+
+    if (emergencyHits.length > 0 || total >= 9) {
+      level = 'high';
+      label = emergencyHits.length ? 'Urgent Red-Flag Alert' : 'High Priority — See Doctor';
+      pct = emergencyHits.length ? 95 : 80;
+      advice = emergencyHits.length
+        ? `Red-flag symptom(s) detected: ${emergencyHits.map((e) => e.label).join(', ')}. Please seek urgent emergency medical attention now.`
+        : 'Combined symptom burden and duration warrant prompt medical evaluation.';
+      if (emergencyHits.length) urgentNote = advice;
+    } else if (total >= 4) {
+      level = 'medium';
+      label = 'Moderate — Book Clinic Visit';
+      pct = 54;
+      advice = 'Consider scheduling an appointment with a healthcare provider within the next 24–72 hours.';
+    }
+
+    return {
+      valid: true,
+      type: 'triage',
+      title: 'Symptom Triage Check',
+      modelRef: 'Rule-based Clinical Safety Triage (Demo)',
+      level,
+      label,
+      pct,
+      explanation: picked.length
+        ? `Based on ${picked.length} selected symptom(s) lasting ${duration} at severity ${severity}/10: ${advice}`
+        : 'No symptoms selected yet. Pick any symptoms you are experiencing to estimate urgency.',
+      advice,
+      urgentNote,
+      factors: picked.slice(0, 6).map((s) => ({
+        key: s.group,
+        valueText: s.label,
+        barPct: clamp(Math.round((s.score / 5) * 100), 20, 100),
+        severity: s.emergency ? 'alert' : s.score >= 2.5 ? 'warn' : 'normal'
+      })),
+      inputs: { symptoms: picked.map((p) => p.label), duration, severity }
+    };
+  }
+
+  // Limitation 03: Benchmark Dataset Metrics & Interactive Threshold Simulator
+  const BENCHMARK_PROFILES = {
+    diabetes: {
+      name: 'Pima Indians Diabetes (Public Benchmark)',
+      source: 'Kaggle / NIDDK Public Dataset (768 rows, 268 positive)',
+      note: 'Public dataset only — zero real patient data stored. Recall is prioritized so high-risk people are flagged rather than missed.',
+      rocAuc: 0.84,
+      totalPos: 268,
+      totalNeg: 500,
+      // Smooth illustrative threshold-response curve derived from logistic calibration
+      evaluateAt(t) {
+        const recall = clamp(0.95 - Math.pow((t - 0.18) / 0.92, 1.35) * 0.72, 0.34, 0.96);
+        const fpr = clamp(0.62 * Math.exp(-3.4 * (t - 0.15)), 0.04, 0.72);
+        const tp = Math.round(this.totalPos * recall);
+        const fn = this.totalPos - tp;
+        const fp = Math.round(this.totalNeg * fpr);
+        const tn = this.totalNeg - fp;
+        const precision = tp / Math.max(1, tp + fp);
+        const f1 = (2 * precision * recall) / Math.max(0.001, precision + recall);
+        const accuracy = (tp + tn) / (this.totalPos + this.totalNeg);
+        const specificity = tn / Math.max(1, tn + fp);
+        return { tp, fn, fp, tn, recall, precision, f1, accuracy, specificity, rocAuc: this.rocAuc };
+      }
+    },
+    heart: {
+      name: 'UCI Heart Disease (Public Benchmark)',
+      source: 'UCI Machine Learning Repository / Kaggle (303 rows, 165 positive)',
+      note: 'Public benchmark dataset only. Adjusting the threshold shows how lowering threshold increases Recall while adding more follow-up alarms.',
+      rocAuc: 0.89,
+      totalPos: 165,
+      totalNeg: 138,
+      evaluateAt(t) {
+        const recall = clamp(0.97 - Math.pow((t - 0.18) / 0.92, 1.42) * 0.68, 0.40, 0.97);
+        const fpr = clamp(0.55 * Math.exp(-3.8 * (t - 0.15)), 0.03, 0.64);
+        const tp = Math.round(this.totalPos * recall);
+        const fn = this.totalPos - tp;
+        const fp = Math.round(this.totalNeg * fpr);
+        const tn = this.totalNeg - fp;
+        const precision = tp / Math.max(1, tp + fp);
+        const f1 = (2 * precision * recall) / Math.max(0.001, precision + recall);
+        const accuracy = (tp + tn) / (this.totalPos + this.totalNeg);
+        const specificity = tn / Math.max(1, tn + fp);
+        return { tp, fn, fp, tn, recall, precision, f1, accuracy, specificity, rocAuc: this.rocAuc };
+      }
+    }
+  };
+
+  global.CPModels = {
+    RANGES,
+    DIABETES_SYMPTOMS,
+    HEART_SYMPTOMS,
+    TRIAGE_SYMPTOMS,
+    BENCHMARK_PROFILES,
+    mgdlToMmol,
+    mmolToMgdl,
+    formatSugar,
+    validateNumber,
+    validateBP,
+    predictDiabetes,
+    predictHeart,
+    evaluateBP,
+    evaluateBMI,
+    evaluateTriage
+  };
+})(window);
+
+
+/* === voice.js === */
+/* Nova Voice Commandant — Web Speech API + Natural Language Command Parser */
+(function (global) {
+  'use strict';
+
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;

@@ -1,0 +1,900 @@
+  let activeRecognition = null;
+
+  function isRecognitionSupported() {
+    return Boolean(SpeechRec);
+  }
+
+  function isSynthesisSupported() {
+    return 'speechSynthesis' in window;
+  }
+
+  function getVoices() {
+    if (!isSynthesisSupported()) return [];
+    return window.speechSynthesis.getVoices() || [];
+  }
+
+  function speak(text, options = {}) {
+    if (!isSynthesisSupported()) return false;
+    const settings = global.CPStorage.getSettings();
+    if (!options.force && !settings.autoSpeak) return false;
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.rate = Number(settings.voiceRate) || 1.0;
+      utter.pitch = Number(settings.voicePitch) || 1.0;
+      utter.lang = settings.voiceLang || 'en-IN';
+      if (settings.voiceName) {
+        const match = getVoices().find((v) => v.name === settings.voiceName);
+        if (match) utter.voice = match;
+      }
+      if (options.onStart) utter.onstart = options.onStart;
+      if (options.onEnd) utter.onend = options.onEnd;
+      if (options.onError) utter.onerror = options.onError;
+      window.speechSynthesis.speak(utter);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function stopSpeaking() {
+    if (isSynthesisSupported()) {
+      try { window.speechSynthesis.cancel(); } catch {}
+    }
+  }
+
+  function startListening({ lang, onResult, onInterim, onStart, onEnd, onError }) {
+    if (!SpeechRec) {
+      if (onError) onError('Microphone speech recognition is not supported in this browser. Use the command input box or quick voice chips below.');
+      return null;
+    }
+    stopListening();
+    const rec = new SpeechRec();
+    rec.lang = lang || global.CPStorage.getSettings().voiceLang || 'en-IN';
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.maxAlternatives = 1;
+
+    let finalTranscript = '';
+    rec.onstart = () => { if (onStart) onStart(); };
+    rec.onresult = (event) => {
+      let interim = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const chunk = event.results[i][0].transcript;
+        if (event.results[i].isFinal) finalTranscript += chunk + ' ';
+        else interim += chunk;
+      }
+      if (interim && onInterim) onInterim(interim.trim());
+      if (finalTranscript.trim() && onResult) {
+        const txt = finalTranscript.trim();
+        finalTranscript = '';
+        onResult(txt);
+      }
+    };
+    rec.onerror = (ev) => {
+      const msg = ev.error === 'not-allowed'
+        ? 'Microphone access was blocked. Allow microphone permission or type your command below.'
+        : ev.error === 'no-speech'
+        ? 'No speech detected. Try again or click a quick command chip.'
+        : `Voice recognition error (${ev.error}). You can still type commands below.`;
+      if (onError) onError(msg);
+    };
+    rec.onend = () => {
+      activeRecognition = null;
+      if (onEnd) onEnd();
+    };
+    activeRecognition = rec;
+    try {
+      rec.start();
+    } catch (e) {
+      if (onError) onError('Unable to start microphone right now. Please type or pick a command.');
+      return null;
+    }
+    return rec;
+  }
+
+  function stopListening() {
+    if (activeRecognition) {
+      try { activeRecognition.stop(); } catch {}
+      activeRecognition = null;
+    }
+  }
+
+  // Extract clinical parameters from natural language voice commands
+  function parseCommand(rawText) {
+    const text = String(rawText || '').trim();
+    const lower = text.toLowerCase();
+
+    // Theme switching
+    if (/\b(dark mode|dark theme|night mode|switch to dark|turn on dark)\b/.test(lower)) {
+      return { intent: 'theme', theme: 'dark', reply: 'Switched Nova to dark mode for comfortable low-light viewing.' };
+    }
+    if (/\b(light mode|light theme|day mode|switch to light|turn on light)\b/.test(lower)) {
+      return { intent: 'theme', theme: 'light', reply: 'Switched Nova to light mode.' };
+    }
+
+    // Read aloud
+    if (/\b(read|speak|repeat).*(result|risk|report|summary|aloud)\b/.test(lower)) {
+      return { intent: 'read_latest', reply: 'Reading your latest health risk estimate aloud.' };
+    }
+
+    // Share with AI assistant
+    if (/\b(share|export|send).*(ai|assistant|chatgpt|claude|gemini|perplexity|report|doctor)\b/.test(lower)) {
+      let targetAI = null;
+      if (lower.includes('chatgpt')) targetAI = 'chatgpt';
+      else if (lower.includes('claude')) targetAI = 'claude';
+      else if (lower.includes('gemini')) targetAI = 'gemini';
+      else if (lower.includes('perplexity')) targetAI = 'perplexity';
+      return {
+        intent: 'share_ai',
+        targetAI,
+        reply: targetAI
+          ? `Opening the Share with AI Hub formatted for ${targetAI.toUpperCase()} with privacy redaction enabled.`
+          : 'Opening the Share with AI Assistant Hub so you can review, redact, copy, or download your structured summary.'
+      };
+    }
+
+    // Settings (separate tab)
+    if (/\b(open|go to|show)\s*(settings|preferences|voice settings)\b/.test(lower)) {
+      return { intent: 'open_settings', reply: 'Opening Nova Settings in a dedicated tab.' };
+    }
+
+    // Navigation intents
+    if (/\b(open|go to|show)\s*(account|login|log in|sign in|signup|sign up|profile)\b/.test(lower)) {
+      return { intent: 'navigate', view: 'account', reply: 'Opening the Account page. Remember, login is optional — all health checks work as a guest.' };
+    }
+    if (/\b(open|go to|show)\s*(history|past checks|records|saved)\b/.test(lower)) {
+      return { intent: 'navigate', view: 'history', reply: 'Opening your saved local Check History.' };
+    }
+    if (/\b(model|metrics|recall|precision|accuracy|confusion matrix|dataset)\b/.test(lower)) {
+      return { intent: 'navigate', view: 'metrics', reply: 'Opening Model Metrics & Transparency. Recall is highlighted because missing a high-risk patient is worse than a false alarm.' };
+    }
+    if (/\b(emergency|red flag|urgent|ambulance|108|112)\b/.test(lower)) {
+      return { intent: 'navigate', view: 'check-emergency', reply: 'Opening the Emergency Red-Flag guide immediately. If you have chest pain or severe trouble breathing, call 108 or 112 right away.' };
+    }
+    if (/\b(bmi|body mass|weight check|metabolic)\b/.test(lower) && !/\b(sugar|glucose|diabetes)\b/.test(lower)) {
+      return { intent: 'navigate', view: 'check-bmi', reply: 'Opening the BMI & Metabolic calculator in the health workspace.' };
+    }
+    if (/\b(symptom|triage)\b/.test(lower) && !/\b(sugar|glucose|diabetes|heart|cardio)\b/.test(lower) && !/add symptom/.test(lower)) {
+      return { intent: 'navigate', view: 'check-triage', reply: 'Opening the Symptom Triage checker.' };
+    }
+
+    // When to see a doctor Q&A
+    if (/\b(when should i see a doctor|see a doctor|should i visit|is this serious)\b/.test(lower)) {
+      return {
+        intent: 'qa_doctor',
+        reply: 'As a rule of thumb: if your risk estimate is High, blood sugar is over 250 or under 70 mg/dL, blood pressure is 140/90 or higher repeatedly (or 180/120 once), or you have chest pain or shortness of breath, please see a doctor promptly. Nova provides a risk estimate only, not a diagnosis.'
+      };
+    }
+
+    // Clear / reset
+    if (/\b(clear|reset)\s*(all|inputs|form|log)\b/.test(lower)) {
+      return { intent: 'clear', target: lower.includes('log') ? 'log' : 'inputs', reply: 'Cleared as requested.' };
+    }
+
+    // Extract clinical numbers!
+    const extracted = {};
+    const ageMatch = lower.match(/(?:age|i am|i'm|aged)\s*(?:is|of)?\s*(\d{1,3})\b/) || lower.match(/\b(\d{1,3})\s*(?:years?\s*old|yrs?)\b/);
+    if (ageMatch) extracted.age = Number(ageMatch[1]);
+
+    const sugarMatch = lower.match(/(?:sugar|glucose|blood sugar|fbs|rbs)\s*(?:level|is|of|at)?\s*(\d{2,3}(?:\.\d)?)\b/);
+    if (sugarMatch) extracted.sugar = Number(sugarMatch[1]);
+
+    const bpMatch = lower.match(/(?:bp|blood pressure)\s*(?:is|of|at)?\s*(\d{2,3})\s*(?:\/|over|by)\s*(\d{2,3})\b/);
+    if (bpMatch) {
+      extracted.systolic = Number(bpMatch[1]);
+      extracted.diastolic = Number(bpMatch[2]);
+    }
+
+    const bmiMatch = lower.match(/(?:bmi)\s*(?:is|of|at)?\s*(\d{2}(?:\.\d)?)\b/);
+    if (bmiMatch) extracted.bmi = Number(bmiMatch[1]);
+
+    const cholMatch = lower.match(/(?:cholesterol|chol)\s*(?:is|of|at)?\s*(\d{2,3})\b/);
+    if (cholMatch) extracted.cholesterol = Number(cholMatch[1]);
+
+    const hrMatch = lower.match(/(?:heart rate|pulse|hr)\s*(?:is|of|at)?\s*(\d{2,3})\b/);
+    if (hrMatch) extracted.heartRate = Number(hrMatch[1]);
+
+    // Extract symptoms
+    const symptomMap = [
+      { keys: ['thirst', 'thirsty'], id: 'thirst', label: 'Frequent thirst' },
+      { keys: ['urination', 'peeing', 'pee often'], id: 'urination', label: 'Frequent urination' },
+      { keys: ['fatigue', 'tired', 'exhausted', 'weak'], id: 'fatigue', label: 'Unusual fatigue' },
+      { keys: ['blurred', 'blurry vision', 'blur'], id: 'blurred', label: 'Blurred vision' },
+      { keys: ['wound', 'slow healing'], id: 'slow_heal', label: 'Slow-healing wounds' },
+      { keys: ['tingling', 'numb'], id: 'tingling', label: 'Tingling hands/feet' },
+      { keys: ['chest pain', 'chest tight', 'tightness'], id: 'chest_tight', label: 'Chest tightness' },
+      { keys: ['short of breath', 'shortness of breath', 'breathless'], id: 'short_breath', label: 'Shortness of breath' },
+      { keys: ['dizzy', 'dizziness', 'lightheaded'], id: 'dizziness', label: 'Dizziness' },
+      { keys: ['arm pain', 'jaw pain'], id: 'jaw_arm', label: 'Arm or jaw discomfort' }
+    ];
+
+    const foundSymptoms = [];
+    symptomMap.forEach((s) => {
+      if (s.keys.some((k) => lower.includes(k))) {
+        foundSymptoms.push(s);
+      }
+    });
+    if (foundSymptoms.length) {
+      extracted.symptoms = foundSymptoms.map((s) => s.id);
+      extracted.symptomLabels = foundSymptoms.map((s) => s.label);
+    }
+
+    if (/\bfamily history\b/.test(lower)) extracted.familyHistory = true;
+    if (/\b(smoker|smoke|smoking)\b/.test(lower)) extracted.smoker = true;
+
+    const hasNumbers = Object.keys(extracted).some((k) => ['age', 'sugar', 'systolic', 'bmi', 'cholesterol', 'heartRate'].includes(k));
+
+    // Decide which health check to trigger
+    if (lower.includes('heart') || lower.includes('cardio') || extracted.cholesterol || extracted.symptoms?.includes('chest_tight') || extracted.symptoms?.includes('jaw_arm')) {
+      if (hasNumbers || foundSymptoms.length) {
+        return { intent: 'run_heart', extracted, reply: 'Updated Heart & Cardio check from your voice command and calculated your risk estimate.' };
+      }
+      return { intent: 'navigate', view: 'check-heart', reply: 'Opening Heart & Cardio Risk Check.' };
+    }
+
+    if (lower.includes('bp') || lower.includes('blood pressure')) {
+      if (extracted.systolic && extracted.diastolic && !extracted.sugar && !lower.includes('diabetes')) {
+        return { intent: 'run_bp', extracted, reply: `Checking blood pressure stage for ${extracted.systolic}/${extracted.diastolic} mmHg.` };
+      }
+      if (!hasNumbers) {
+        return { intent: 'navigate', view: 'check-bp', reply: 'Opening the Blood Pressure Staging Check.' };
+      }
+    }
+
+    if (lower.includes('diabetes') || lower.includes('sugar') || lower.includes('glucose') || hasNumbers) {
+      return {
+        intent: 'run_diabetes',
+        extracted,
+        reply: 'Running Diabetes Risk Check with the details from your voice command.'
+      };
+    }
+
+    if (foundSymptoms.length) {
+      return {
+        intent: 'add_symptoms',
+        extracted,
+        reply: `Added symptom(s): ${extracted.symptomLabels.join(', ')}. Updating your risk assessment and triage view.`
+      };
+    }
+
+    return {
+      intent: 'unknown',
+      reply: 'I did not catch a specific health command. Try saying: "Check diabetes risk, age 54, sugar 195, BP 146 over 92", "Open heart check", "Switch to dark mode", or "Share report with AI".'
+    };
+  }
+
+  global.CPVoice = {
+    isRecognitionSupported,
+    isSynthesisSupported,
+    getVoices,
+    speak,
+    stopSpeaking,
+    startListening,
+    stopListening,
+    parseCommand
+  };
+})(window);
+
+
+/* === share.js === */
+/* Nova — Share with AI Assistant Hub (7 Templates, Redaction, Deep Links, Exports) */
+(function (global) {
+  'use strict';
+
+  const TEMPLATES = [
+    { id: 'quick', label: 'Quick Summary', desc: 'Concise overview for instant AI Q&A' },
+    { id: 'doctor', label: 'Doctor Visit Prep', desc: 'Agenda, vitals summary & key questions' },
+    { id: 'json', label: 'Clinical JSON', desc: 'Structured FHIR-inspired data bundle' },
+    { id: 'lifestyle', label: 'Lifestyle & Diet Plan', desc: 'Request a practical 7-day plan' },
+    { id: 'questions', label: 'Smart Questions List', desc: 'Tailored follow-up questions to ask a doctor' },
+    { id: 'caregiver', label: 'Caregiver Brief', desc: 'Plain-language summary for family' },
+    { id: 'second_opinion', label: 'Differential & Next Steps', desc: 'Explore safe lab tests to ask about' }
+  ];
+
+  const FOLLOWUP_CHIPS = [
+    'Which lab tests should I ask my doctor to order?',
+    'Create a gentle 7-day low-glycemic meal and walking plan.',
+    'Explain what each of my risk factors means in plain language.',
+    'What warning signs mean I should seek urgent care immediately?',
+    'Suggest practical ways to track these numbers over the next 30 days.'
+  ];
+
+  const AI_TARGETS = {
+    chatgpt: { name: 'ChatGPT', url: (p) => `https://chatgpt.com/?q=${encodeURIComponent(p)}` },
+    claude: { name: 'Claude', url: (p) => `https://claude.ai/new?q=${encodeURIComponent(p)}` },
+    gemini: { name: 'Gemini', url: (p) => `https://gemini.google.com/app?q=${encodeURIComponent(p)}` },
+    perplexity: { name: 'Perplexity', url: (p) => `https://www.perplexity.ai/search?q=${encodeURIComponent(p)}` }
+  };
+
+  function buildPayload(result, options = {}) {
+    const settings = global.CPStorage.getSettings();
+    const user = global.CPStorage.getCurrentUser();
+    const redact = options.redact ?? settings.redactPersonal;
+    const includeDisclaimer = options.includeDisclaimer ?? settings.includeDisclaimer;
+    const includeHistory = options.includeHistory ?? false;
+    const includeModelMeta = options.includeModelMeta ?? true;
+    const followups = Array.isArray(options.followups) ? options.followups : [];
+
+    const activeResult = result || {
+      type: 'general',
+      title: 'General Healthcare Check',
+      label: 'Not yet assessed',
+      pct: 0,
+      explanation: 'No specific assessment has been run yet — enter vitals or use the Voice Commandant first.',
+      advice: 'Run any health check from the vertical Health Check bar to populate real values.',
+      modelRef: 'Nova Demo Assistant',
+      inputs: {},
+      factors: []
+    };
+
+    const history = includeHistory ? global.CPStorage.getHistory().slice(0, 5) : [];
+
+    return {
+      activeResult,
+      identity: redact
+        ? { patientLabel: 'Anonymous User (Redacted)', email: '[REDACTED]' }
+        : { patientLabel: user ? user.name : 'Guest User', email: user ? user.email : 'local-guest' },
+      redact,
+      includeDisclaimer,
+      includeModelMeta,
+      history,
+      followups
+    };
+  }
+
+  function generatePrompt(templateId, result, options = {}) {
+    const { activeResult: r, identity, redact, includeDisclaimer, includeModelMeta, history, followups } = buildPayload(result, options);
+    const stamp = r.timestamp ? new Date(r.timestamp).toLocaleString() : new Date().toLocaleString();
+
+    if (templateId === 'json') {
+      const jsonObj = {
+        schema: 'nova.ai-share.v1',
+        privacyMode: redact ? 'redacted-anonymous' : 'includes-local-display-name',
+        user: identity.patientLabel,
+        generatedAt: stamp,
+        assessment: {
+          type: r.type,
+          title: r.title,
+          riskLevel: r.level || 'unknown',
+          riskLabel: r.label,
+          estimatedScorePct: r.pct ?? null,
+          modelReference: includeModelMeta ? r.modelRef : undefined,
+          explanation: r.explanation,
+          recommendation: r.advice,
+          urgentAlert: r.urgentNote || null,
+          inputs: r.inputs || {},
+          topFactors: (r.factors || []).slice(0, 5).map((f) => ({ factor: f.key, detail: f.valueText }))
+        },
+        recentHistory: history.length
+          ? history.map((h) => ({ date: h.timestamp, type: h.title, riskLabel: h.label, scorePct: h.pct }))
+          : undefined,
+        requestedFollowups: followups.length ? followups : undefined,
+        medicalDisclaimer: includeDisclaimer
+          ? 'This is an AI-assisted risk estimate generated from a local demo tool using public dataset concepts (Pima Indians Diabetes / UCI Heart Disease), NOT a medical diagnosis. Always consult a qualified physician.'
+          : undefined
+      };
+      return JSON.stringify(jsonObj, null, 2);
+    }
+
+    const inputLines = Object.entries(r.inputs || {})
+      .filter(([, v]) => v !== null && v !== undefined && v !== '')
+      .map(([k, v]) => `- ${k.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase())}: ${Array.isArray(v) ? (v.length ? v.join(', ') : 'None') : v}`)
+      .join('\n');
+
+    const factorLines = (r.factors || [])
+      .slice(0, 4)
+      .map((f) => `- ${f.key}: ${f.valueText}`)
+      .join('\n');
+
+    const histLines = history.length
+      ? '\nRecent Saved Trend:\n' + history.map((h) => `- ${new Date(h.timestamp).toLocaleDateString()}: ${h.title} → ${h.label} (${h.pct}%)`).join('\n')
+      : '';
+
+    const followupBlock = followups.length
+      ? '\nSpecific Questions I Want You to Answer:\n' + followups.map((q, i) => `${i + 1}. ${q}`).join('\n')
+      : '';
+
+    const disclaimerBlock = includeDisclaimer
+      ? '\n\nNote: This summary comes from Nova (an educational risk-estimation prototype, not a medical diagnosis). Please clearly flag when professional medical care is needed.'
+      : '';
+
+    const header = `Health Summary (${identity.patientLabel} · ${stamp})\nAssessment: ${r.title}\nResult: ${r.label}${r.pct ? ` (${r.pct}% estimated risk)` : ''}`;
+
+    switch (templateId) {
+      case 'doctor':
+        return `Please help me prepare a concise, structured sheet for my upcoming doctor's appointment based on these health check numbers.\n\n${header}\n\nRecorded Inputs:\n${inputLines || '- None provided'}\n\nKey Risk Drivers:\n${factorLines || '- None'}\n\nNova Explanation:\n${r.explanation}${histLines}\n\nPlease output:\n1. A 3-bullet summary I can read aloud to the doctor\n2. Recommended lab tests/screenings to ask about\n3. 5 prioritized questions for the consultation${followupBlock}${disclaimerBlock}`;
+
+      case 'lifestyle':
+        return `Based on the non-diagnostic health risk estimate below, suggest a realistic, beginner-friendly 7-day nutrition, hydration, sleep, and gentle walking plan.\n\n${header}\n\nInputs:\n${inputLines || '- None provided'}\n\nTop Contributors:\n${factorLines || '- None'}${histLines}\n\nKeep the advice practical, culturally adaptable, and remind me to verify dietary changes with a doctor if I take medications.${followupBlock}${disclaimerBlock}`;
+
+      case 'questions':
+        return `I just ran a screening check with the following result:\n\n${header}\n\nEntered Metrics:\n${inputLines || '- None provided'}\n\nPlease generate:\n- 6 clear questions to ask a primary care physician\n- 3 measurements I should monitor at home before my visit\n- Clear red-flag symptoms that mean I should seek urgent care instead of waiting${followupBlock}${disclaimerBlock}`;
+
+      case 'caregiver':
+        return `Please rewrite the health risk summary below in warm, simple, reassuring plain language (around an 8th-grade reading level) that I can share with a family member or caregiver.\n\n${header}\n\nSummary:\n${r.explanation}\n\nNumbers Entered:\n${inputLines || '- None provided'}${histLines}\n\nInclude what to do next and when to visit a clinic.${followupBlock}${disclaimerBlock}`;
+
+      case 'second_opinion':
+        return `Act as an informative health-literacy assistant (not diagnosing). Given this screening output, what common conditions or lifestyle factors could explain these readings, and what clinical tests would a physician typically use to confirm or rule them out?\n\n${header}\n\nMetrics:\n${inputLines || '- None provided'}\n\nTop Drivers:\n${factorLines || '- None'}\n${includeModelMeta ? `\nModel Note: ${r.modelRef}` : ''}${histLines}${followupBlock}${disclaimerBlock}`;
+
+      case 'quick':
+      default:
+        return `I ran a preliminary health risk estimate using Nova. Please help me understand what these numbers mean in simple words and what safe next steps I should consider.\n\n${header}\n\nInputs:\n${inputLines || '- None provided'}\n\nTop Factors:\n${factorLines || '- None'}\n\nSummary: ${r.explanation}${histLines}${followupBlock}${disclaimerBlock}`;
+    }
+  }
+
+  function estimateTokens(text) {
+    return Math.max(1, Math.round(String(text || '').length / 4));
+  }
+
+  function downloadFile(filename, content, mime = 'text/plain;charset=utf-8') {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 100);
+  }
+
+  function exportHistoryCSV(history) {
+    const cols = ['Date', 'Check Type', 'Risk Level', 'Score %', 'Explanation'];
+    const esc = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
+    const rows = (history || []).map((h) => [
+      new Date(h.timestamp).toISOString(),
+      h.title,
+      h.label,
+      h.pct ?? '',
+      h.explanation
+    ].map(esc).join(','));
+    return [cols.join(','), ...rows].join('\n');
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  async function nativeShare(title, text) {
+    if (navigator.share) {
+      await navigator.share({ title, text });
+      return true;
+    }
+    return false;
+  }
+
+  function openInAI(targetId, promptText) {
+    const target = AI_TARGETS[targetId];
+    if (!target) return null;
+    // Truncate URL safely if very long, and copy full prompt to clipboard too
+    const trimmed = promptText.length > 2600 ? promptText.slice(0, 2600) + '\n\n[Full report copied to clipboard]' : promptText;
+    copyText(promptText).catch(() => {});
+    const url = target.url(trimmed);
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return target.name;
+  }
+
+  global.CPShare = {
+    TEMPLATES,
+    FOLLOWUP_CHIPS,
+    AI_TARGETS,
+    generatePrompt,
+    estimateTokens,
+    downloadFile,
+    exportHistoryCSV,
+    copyText,
+    nativeShare,
+    openInAI
+  };
+})(window);
+
+
+/* === app.js === */
+/* Nova Main Application Controller */
+(function () {
+  'use strict';
+
+  const S = window.CPStorage;
+  const M = window.CPModels;
+  const V = window.CPVoice;
+  const SH = window.CPShare;
+
+  const VIEW_TITLES = {
+    'voice': 'Voice Commandant',
+    'share': 'Share with AI Assistant',
+    'metrics': 'Model Metrics & Transparency',
+    'history': 'Check History',
+    'account': 'Account (Optional)',
+    'check-diabetes': 'Diabetes Risk Check',
+    'check-heart': 'Heart & Cardio Risk Check',
+    'check-bp': 'Blood Pressure Staging',
+    'check-bmi': 'BMI & Metabolic Check',
+    'check-triage': 'Symptom Triage Check',
+    'check-emergency': 'Emergency Red-Flag Guide'
+  };
+
+  let state = {
+    view: 'voice',
+    listening: false,
+    activeTemplate: S.getSettings().defaultTemplate || 'quick',
+    selectedFollowups: new Set(),
+    activeDataset: 'diabetes',
+    dSymptoms: new Set(),
+    hSymptoms: new Set(),
+    tSymptoms: new Set(),
+    lastBmi: null
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function toast(msg) {
+    const wrap = $('toastContainer');
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.textContent = msg;
+    wrap.appendChild(el);
+    setTimeout(() => el.remove(), 2900);
+  }
+
+  function escHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  // ========== NAVIGATION & DUAL VERTICAL DRAWERS ==========
+  function closeDrawers() {
+    $('railPrimary').classList.remove('open');
+    $('railSecondary').classList.remove('open');
+    $('drawerBackdrop').classList.remove('open');
+  }
+
+  function navigate(viewId) {
+    if (!VIEW_TITLES[viewId]) viewId = 'voice';
+    state.view = viewId;
+    document.querySelectorAll('.view-panel').forEach((p) => p.classList.remove('active'));
+    const target = $(`view-${viewId}`);
+    if (target) target.classList.add('active');
+
+    document.querySelectorAll('.rail-link, .health-check-item, .account-rail-btn').forEach((el) => {
+      el.classList.toggle('active', el.getAttribute('data-view') === viewId);
+    });
+
+    $('topbarTitle').textContent = VIEW_TITLES[viewId];
+    closeDrawers();
+
+    if (viewId === 'share') refreshSharePreview();
+    if (viewId === 'history') renderHistory();
+    if (viewId === 'metrics') renderMetrics();
+    if (viewId === 'account') renderAccountUI();
+  }
+
+  // ========== THEME SYNC ==========
+  function syncThemeUI() {
+    const st = S.getSettings();
+    const resolved = S.applyThemeAndPrefs(st);
+    $('themeLightBtn').classList.toggle('active', resolved === 'light');
+    $('themeDarkBtn').classList.toggle('active', resolved === 'dark');
+    $('voiceAutoSpeakToggle').checked = Boolean(st.autoSpeak);
+    $('dSugarHint').textContent = st.sugarUnit === 'mmol/L' ? '1.7–33.3 mmol/L' : '30–600 mg/dL';
+    const icon = $('topbarThemeIcon');
+    icon.innerHTML = resolved === 'dark'
+      ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>'
+      : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+  }
+
+  function setTheme(mode) {
+    S.saveSettings({ theme: mode });
+    syncThemeUI();
+  }
+
+  // ========== HEALTH RAIL BADGES & LATEST SNAPSHOT ==========
+  function updateRailBadges() {
+    const hist = S.getHistory();
+    $('historyCountBadge').textContent = String(hist.length);
+    ['diabetes', 'heart', 'bp', 'bmi', 'triage'].forEach((type) => {
+      const last = S.getLatestByType(type);
+      const dot = $(`dot-${type}`);
+      const chip = $(`chip-${type}`);
+      if (!dot || !chip) return;
+      dot.className = 'hc-status-dot' + (last ? ` ${last.level}` : '');
+      const statusText = last ? `${last.label} (${last.pct}%)` : 'Not checked yet';
+      dot.title = statusText;
+      dot.setAttribute('aria-label', statusText);
+      if (last) {
+        chip.hidden = false;
+        chip.className = `hc-last-chip ${last.level}`;
+        chip.textContent = type === 'bmi' && last.bmi ? `BMI ${last.bmi}` : `${last.pct}% · ${last.level.toUpperCase()}`;
+      } else {
+        chip.hidden = true;
+      }
+    });
+
+    const latest = S.getLatestResult();
+    const badge = $('latestSnapBadge');
+    const body = $('latestSnapBody');
+    if (latest) {
+      badge.hidden = false;
+      badge.className = `risk-badge ${latest.level}`;
+      badge.textContent = `${latest.label} (${latest.pct}%)`;
+      body.innerHTML = `<strong>${escHtml(latest.title)}:</strong> ${escHtml(latest.explanation)}`;
+    } else {
+      badge.hidden = true;
+      body.innerHTML = 'Run a voice command or pick any check from the vertical <strong>Health Checks</strong> bar on the left to populate your risk estimate here.';
+    }
+  }
+
+  // ========== RESULT PANEL RENDERER ==========
+  function renderResultCard(containerId, res, fallbackTitle, fallbackMsg) {
+    const wrap = $(containerId);
+    if (!wrap) return;
+    if (!res) {
+      wrap.innerHTML = `
+        <h2 class="surface-title">${escHtml(fallbackTitle)}</h2>
+        <p class="surface-desc" style="margin-top:6px;">${escHtml(fallbackMsg)}</p>
+        <div class="explanation-box" style="margin-top:14px;">All checks run locally in your browser. Extreme or impossible inputs (like age 500) are caught immediately before scoring.</div>`;
+      return;
+    }
+
+    const factorsHtml = (res.factors || []).map((f) => `
+      <div class="factor-row">
+        <span><strong>${escHtml(f.key)}</strong></span>
+        <div class="factor-bar-bg"><div class="factor-bar-fill ${f.severity === 'alert' ? 'alert' : f.severity === 'warn' ? 'warn' : ''}" style="width:${f.barPct}%"></div></div>
+        <span class="mono" style="text-align:right;font-size:11px;color:var(--text-muted);">${f.barPct}%</span>
+      </div>
+      <div style="font-size:11.5px;color:var(--text-muted);margin-top:-5px;padding-left:2px;">${escHtml(f.valueText)}</div>
+    `).join('');
+
+    const urgentHtml = res.urgentNote
+      ? `<div class="safety-banner" style="background:var(--risk-high-bg);border-color:var(--risk-high-border);margin:12px 0;">
+           <svg style="color:var(--risk-high);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+           <div><strong>Urgent Alert:</strong> ${escHtml(res.urgentNote)}</div>
+         </div>`
+      : '';
+
+    wrap.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <h2 class="surface-title">${escHtml(res.title)}</h2>
+        <span class="risk-badge ${res.level}">${escHtml(res.label)}</span>
+      </div>
+      <div class="risk-meter">
+        <div class="risk-score-row">
+          <span class="risk-score-num ${res.level} tabular">${res.type === 'bmi' && res.bmi ? res.bmi : `${res.pct}%`}</span>
+          <span class="mono" style="font-size:11.5px;color:var(--text-muted);">${res.type === 'bmi' ? 'BMI kg/m²' : escHtml(res.modelRef || 'Risk Estimate')}</span>
+        </div>
+        <div class="progress-track"><div class="progress-fill ${res.level}" style="width:${res.pct}%"></div></div>
+      </div>
+      ${urgentHtml}
+      <div class="explanation-box">${escHtml(res.explanation)}</div>
+      <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:8px;"><strong>Disclaimer:</strong> Risk estimate only — not a medical diagnosis.</div>
+      ${factorsHtml ? `<div class="surface-title" style="font-size:13px;margin-top:14px;">Top Drivers</div><div class="factor-list">${factorsHtml}</div>` : ''}
+      <div class="result-actions">
+        <button class="btn btn-primary btn-sm" type="button" data-res-share="1">Share with AI Assistant</button>
+        <button class="btn btn-secondary btn-sm" type="button" data-res-speak="1">Read Aloud</button>
+      </div>
+    `;
+
+    wrap.querySelector('[data-res-share]').addEventListener('click', () => {
+      navigate('share');
+    });
+    wrap.querySelector('[data-res-speak]').addEventListener('click', () => {
+      const ok = V.speak(`${res.title}. ${res.label}. ${res.explanation} Remember, this is a risk estimate, not a diagnosis.`, { force: true });
+      if (!ok) toast('Speech synthesis is unavailable in this browser.');
+    });
+  }
+
+  function clearErrors(ids) {
+    ids.forEach((id) => {
+      const el = $(`err-${id}`);
+      const inp = $(id);
+      if (el) el.textContent = '';
+      if (inp) inp.classList.remove('invalid');
+    });
+  }
+
+  function showErrors(map) {
+    Object.entries(map).forEach(([id, msg]) => {
+      const el = $(`err-${id}`);
+      const inp = $(id);
+      if (el) el.textContent = msg;
+      if (inp) inp.classList.add('invalid');
+    });
+  }
+
+  // ========== SYMPTOM CHIPS SETUP ==========
+  function buildSymptomChips(containerId, list, setObj) {
+    const wrap = $(containerId);
+    wrap.innerHTML = '';
+    list.forEach((sym) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip' + (setObj.has(sym.id) ? ' selected' : '');
+      btn.dataset.symId = sym.id;
+      btn.textContent = sym.label;
+      btn.addEventListener('click', () => {
+        if (setObj.has(sym.id)) setObj.delete(sym.id);
+        else setObj.add(sym.id);
+        btn.classList.toggle('selected', setObj.has(sym.id));
+      });
+      wrap.appendChild(btn);
+    });
+  }
+
+  // ========== HEALTH CHECK RUNNERS ==========
+  function runDiabetes(save = true) {
+    const ids = ['dAge', 'dSugar', 'dBmi', 'dSys', 'dDia'];
+    clearErrors(ids);
+    const st = S.getSettings();
+    const res = M.predictDiabetes({
+      age: $('dAge').value,
+      sugar: $('dSugar').value,
+      context: $('dContext').value,
+      bmi: $('dBmi').value,
+      systolic: $('dSys').value,
+      diastolic: $('dDia').value,
+      familyHistory: $('dFamily').checked,
+      active: $('dActive').checked,
+      symptoms: Array.from(state.dSymptoms)
+    }, { threshold: S.getThresholdValue(st.thresholdPreset), sugarUnit: st.sugarUnit });
+
+    if (!res.valid) {
+      const map = {};
+      if (res.errors.age) map.dAge = res.errors.age;
+      if (res.errors.sugar) map.dSugar = res.errors.sugar;
+      if (res.errors.bmi) map.dBmi = res.errors.bmi;
+      if (res.errors.systolic) map.dSys = res.errors.systolic;
+      if (res.errors.diastolic) map.dDia = res.errors.diastolic;
+      showErrors(map);
+      toast('Please correct the highlighted invalid input(s).');
+      return null;
+    }
+
+    if (save) S.addHistoryEntry(res);
+    renderResultCard('result-diabetes', res);
+    updateRailBadges();
+    return res;
+  }
+
+  function runHeart(save = true) {
+    clearErrors(['hAge', 'hChol', 'hSys', 'hDia', 'hHr']);
+    const res = M.predictHeart({
+      age: $('hAge').value,
+      cholesterol: $('hChol').value,
+      systolic: $('hSys').value,
+      diastolic: $('hDia').value,
+      heartRate: $('hHr').value,
+      smoker: $('hSmoker').checked,
+      highSugar: $('hHighSugar').checked,
+      symptoms: Array.from(state.hSymptoms)
+    }, { threshold: S.getThresholdValue() });
+
+    if (!res.valid) {
+      const map = {};
+      if (res.errors.age) map.hAge = res.errors.age;
+      if (res.errors.cholesterol) map.hChol = res.errors.cholesterol;
+      if (res.errors.systolic) map.hSys = res.errors.systolic;
+      if (res.errors.diastolic) map.hDia = res.errors.diastolic;
+      if (res.errors.heartRate) map.hHr = res.errors.heartRate;
+      showErrors(map);
+      toast('Please correct the highlighted heart check input(s).');
+      return null;
+    }
+    if (save) S.addHistoryEntry(res);
+    renderResultCard('result-heart', res);
+    updateRailBadges();
+    return res;
+  }
+
+  function runBP(save = true) {
+    clearErrors(['bSys', 'bDia', 'bPulse']);
+    const res = M.evaluateBP({
+      systolic: $('bSys').value,
+      diastolic: $('bDia').value,
+      pulse: $('bPulse').value
+    });
+    if (!res.valid) {
+      const map = {};
+      if (res.errors.systolic) map.bSys = res.errors.systolic;
+      if (res.errors.diastolic) map.bDia = res.errors.diastolic;
+      if (res.errors.pulse) map.bPulse = res.errors.pulse;
+      showErrors(map);
+      toast('Invalid blood pressure reading rejected.');
+      return null;
+    }
+    if (save) S.addHistoryEntry(res);
+    renderResultCard('result-bp', res);
+    updateRailBadges();
+    return res;
+  }
+
+  function runBMI(save = true) {
+    clearErrors(['mHeight', 'mWeight', 'mWaist']);
+    const res = M.evaluateBMI({
+      heightCm: $('mHeight').value,
+      weightKg: $('mWeight').value,
+      waistCm: $('mWaist').value
+    });
+    if (!res.valid) {
+      const map = {};
+      if (res.errors.heightCm) map.mHeight = res.errors.heightCm;
+      if (res.errors.weightKg) map.mWeight = res.errors.weightKg;
+      if (res.errors.waistCm) map.mWaist = res.errors.waistCm;
+      showErrors(map);
+      toast('Please enter valid height and weight ranges.');
+      return null;
+    }
+    state.lastBmi = res.bmi;
+    if (save) S.addHistoryEntry(res);
+    renderResultCard('result-bmi', res);
+    updateRailBadges();
+    return res;
+  }
+
+  function runTriage(save = true) {
+    const res = M.evaluateTriage({
+      symptomIds: Array.from(state.tSymptoms),
+      duration: $('tDuration').value,
+      severity: $('tSeverity').value
+    });
+    if (save) S.addHistoryEntry(res);
+    renderResultCard('result-triage', res);
+    updateRailBadges();
+    return res;
+  }
+
+  // ========== VOICE COMMANDANT ==========
+  function renderVoiceLog() {
+    const entries = S.getVoiceLog();
+    const wrap = $('voiceLogList');
+    if (!entries.length) {
+      wrap.innerHTML = `
+        <div class="log-item">
+          <div class="log-item-head"><span class="intent-tag">READY</span><span>Local Voice Parser</span></div>
+          <div class="log-reply">Waiting for your first voice command. Pick any chip above or click the microphone orb.</div>
+        </div>`;
+      return;
+    }
+    wrap.innerHTML = entries.map((e) => `
+      <div class="log-item">
+        <div class="log-item-head">
+          <span class="intent-tag">${escHtml(e.intent.toUpperCase())}</span>
+          <span>${new Date(e.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+        </div>
+        <div class="log-user">&ldquo;${escHtml(e.command)}&rdquo;</div>
+        <div class="log-reply">${escHtml(e.reply)}</div>
+      </div>
+    `).join('');
+  }
+
+  function addVoiceLog(command, intent, reply) {
+    const next = [{ command, intent, reply, time: new Date().toISOString() }, ...S.getVoiceLog()];
+    S.saveVoiceLog(next);
+    renderVoiceLog();
+  }
+
+  function handleVoiceCommand(rawText) {
+    const text = String(rawText || '').trim();
+    if (!text) return;
+    const parsed = V.parseCommand(text);
+    let finalReply = parsed.reply;
+
+    if (parsed.intent === 'theme') {
+      setTheme(parsed.theme);
+      toast(`Switched to ${parsed.theme} mode.`);
